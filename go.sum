@@ -25,6 +25,8 @@ github.com/mattn/go-colorable v0.1.14 h1:9A9LHSqF/7dyVVX6g0U9cwm9pG3kP9gSzcuIPHP
 github.com/mattn/go-colorable v0.1.14/go.mod h1:6LmQG8QLFO4G5z1gPvYEzlUgJ2wF+stgPZH1UqBm1s8=
 github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=
 github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
+github.com/nullentropy/caution v0.34.3 h1:RixPBZvv4nJHSmKJ9vcg3kBS+G+25h1LfFZYrL/x7eI=
+github.com/nullentropy/caution v0.34.3/go.mod h1:xN8elbmMZHGlJ23vrXcL5fyUMMBGLsGMVPUjS39ozGw=
 github.com/nullentropy/caution/go v0.15.0 h1:VhIxrGfGDgxCk4mM+rIMTHxTo1pFb3dzHB0ysN7OUcs=
 github.com/nullentropy/caution/go v0.15.0/go.mod h1:JDqmt8mt0iycC8tDtGY0IPmW8D8K32Shkx4API9B1Tc=
 github.com/nullentropy/caution/go v0.20.0 h1:6VAkF6XBVCM8IzTUgLQU1F96WjplJ0nIxydyBxqdj8g=

@@ -3,7 +3,7 @@ module github.com/nullentropy/ctop
 go 1.26
 
 require (
-	github.com/nullentropy/caution/go v0.20.0
+	github.com/nullentropy/caution v0.34.3
 	github.com/shirou/gopsutil/v4 v4.26.7
 )
 
