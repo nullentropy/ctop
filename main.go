@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	caution "github.com/nullentropy/caution/go"
-	"github.com/nullentropy/caution/go/native"
+	caution "github.com/nullentropy/caution"
+	"github.com/nullentropy/caution/native"
 	"github.com/nullentropy/ctop/sys"
 )
 

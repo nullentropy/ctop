@@ -10,7 +10,6 @@ require (
 require (
 	github.com/ebitengine/oto/v3 v3.4.1 // indirect
 	github.com/ebitengine/purego v0.10.2 // indirect
-	github.com/go-gl/gl v0.0.0-20260331235117-4566fea9a276 // indirect
 	github.com/go-gl/glfw/v3.3/glfw v0.0.0-20260802143932-8fa725040a18 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/go-text/typesetting v0.3.4 // indirect
@@ -28,4 +27,4 @@ require (
 	golang.org/x/text v0.41.0 // indirect
 )
 
-tool github.com/nullentropy/caution/go/cmd/appbundle
+tool github.com/nullentropy/caution/cmd/appbundle

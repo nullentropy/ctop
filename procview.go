@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	caution "github.com/nullentropy/caution/go"
+	caution "github.com/nullentropy/caution"
 	"github.com/nullentropy/ctop/sys"
 )
 

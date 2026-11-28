@@ -3,7 +3,7 @@ package main
 import (
 	"math"
 
-	caution "github.com/nullentropy/caution/go"
+	caution "github.com/nullentropy/caution"
 )
 
 type pane struct {
