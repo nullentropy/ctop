@@ -208,6 +208,9 @@ type app struct {
 
 	crtOn    bool
 	hidden   atomic.Bool
+	root     *caution.Node
+	notice   string
+	noticeAt time.Time
 	lastFast sys.Fast
 	setMenu  func()
 
@@ -327,10 +330,11 @@ func (a *app) build() *caution.Node {
 	stage := caution.Panel().Anchor(fill()).Kids(content.Anchor(fill()))
 	a.crt = Apply(stage, a.crtOn)
 
-	return caution.Panel().Bg("$bg").Kids(
+	a.root = caution.Panel().Bg("$bg").Kids(
 		a.backdrop.Node().Anchor(fill()),
 		stage,
 	)
+	return a.root
 }
 
 func (a *app) layout(w, h float64) {
@@ -610,6 +614,8 @@ func (a *app) buildProcs() *caution.Node {
 	a.detail = a.round(caution.Panel().Dock("bottom").Bg("$panelInset").Clips(), true).Kids(
 		a.detailHead.Anchor(caution.A{Left: caution.Px(12), Top: caution.Px(8)}),
 		a.detailCmd.Anchor(caution.A{Left: caution.Px(12), Right: caution.Px(12), Top: caution.Px(26)}),
+		caution.Button("Quit process").H(20).OnClick(func() { a.quitSelected(false) }).
+			Anchor(caution.A{Right: caution.Px(8), Top: caution.Px(5)}),
 	)
 
 	body := caution.DockPanel().DockGap(8).Kids(
@@ -809,6 +815,8 @@ func (a *app) wireCommands() {
 	}
 	a.ses.OnKey("shift+cmd+a", deselect)
 
+	a.ses.OnKey("cmd+backspace", func() { a.quitSelected(false) })
+	a.ses.OnKey("cmd+alt+backspace", func() { a.quitSelected(true) })
 	a.ses.OnKey("cmd+f", focusFilter)
 	a.ses.OnKey("cmd+k", clearFilter)
 	a.ses.OnKey("cmd+p", toggleFreeze)
@@ -847,6 +855,9 @@ func (a *app) wireCommands() {
 				caution.MenuItem{Sep: true},
 				caution.MenuItem{Title: "Scroll to selection", OnPick: revealSelected},
 				caution.MenuItem{Title: "Deselect", Key: "shift+cmd+a", OnPick: deselect},
+				caution.MenuItem{Sep: true},
+				caution.MenuItem{Title: "Quit process", OnPick: func() { a.quitSelected(false) }},
+				caution.MenuItem{Title: "Force quit process…", OnPick: func() { a.quitSelected(true) }},
 			)},
 		)
 	}
@@ -981,6 +992,9 @@ func (a *app) refreshStatus() {
 		fastEvery, slowEvery, fps, histWide)
 	if a.frozen {
 		state = "Process list frozen, ⌘P resumes · " + state
+	}
+	if a.notice != "" && time.Since(a.noticeAt) < noticeFor {
+		state = a.notice + " · " + state
 	}
 	a.status.SetText(state)
 }

@@ -146,6 +146,9 @@ func (a *app) procContext() []caution.ContextItem {
 		}},
 		{Sep: true},
 		{Title: "Clear filter", OnPick: func() { a.setFilter("") }},
+		{Sep: true},
+		{Title: "Quit process", OnPick: func() { a.quitSelected(false) }},
+		{Title: "Force quit process…", OnPick: func() { a.quitSelected(true) }},
 	}
 }
 
