@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -89,6 +90,7 @@ var (
 	startMotion  int32 = fxFull
 	startTheme         = defaultTheme
 	customChrome bool
+	menuBar      bool
 )
 
 // viewModeOf maps the persisted spelling to a process view mode.
@@ -204,8 +206,10 @@ type app struct {
 	saveCh     chan prefs
 	winW, winH int
 
-	crtOn   bool
-	setMenu func()
+	crtOn    bool
+	hidden   atomic.Bool
+	lastFast sys.Fast
+	setMenu  func()
 
 	clock     *caution.Node
 	uptime    *caution.Node
@@ -249,6 +253,7 @@ func mount(s *caution.Session) *caution.Node {
 	a.buildProcView()
 	a.applyTheme(startTheme)
 	a.wireCommands()
+	a.wireMenuBar()
 
 	vw, vh := s.Viewport()
 	if vw < 100 {
@@ -288,7 +293,7 @@ func mount(s *caution.Session) *caution.Node {
 			case <-pump.C:
 				fx := a.effects.Load()
 				tick++
-				if fx == fxOff || (fx == fxReduced && tick%2 == 1) {
+				if fx == fxOff || (fx == fxReduced && tick%2 == 1) || a.hidden.Load() {
 					continue
 				}
 				// how far we are between samples, which is where the graphs
@@ -879,6 +884,7 @@ func (a *app) sortBy(key string) {
 }
 
 func (a *app) applyFast(f sys.Fast) {
+	a.lastFast = f
 	a.cpuGraph.Push(f.CPUTotal)
 	a.syncProbe() // the pin aged by one sample. refresh its readout
 	a.cores.Set(f.CPUCores)
@@ -982,6 +988,7 @@ func (a *app) refreshStatus() {
 func (a *app) applySlow(s sys.Slow) {
 	a.setDisks(s.Disks)
 	a.setTemps(s.Temps)
+	a.setStatusItem(s.Procs)
 	if a.frozen {
 		return // reading a row is impossible if it moves out from under you
 	}
@@ -1264,6 +1271,7 @@ func main() {
 		w, h = *shotW, *shotH
 	}
 	customChrome = !*systemBar
+	menuBar = runtime.GOOS == "darwin" && !*serve && *shot == ""
 
 	caution.ServeClient()
 	if *serve && !native.InBundle() {
