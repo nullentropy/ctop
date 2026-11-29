@@ -25,6 +25,8 @@ github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWE
 github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
 github.com/nullentropy/caution v0.34.3 h1:RixPBZvv4nJHSmKJ9vcg3kBS+G+25h1LfFZYrL/x7eI=
 github.com/nullentropy/caution v0.34.3/go.mod h1:xN8elbmMZHGlJ23vrXcL5fyUMMBGLsGMVPUjS39ozGw=
+github.com/nullentropy/caution v0.34.4 h1:24XzBIQAEh9/RRUWsWMAK8guqOjph/bZJ7YuoZN3bss=
+github.com/nullentropy/caution v0.34.4/go.mod h1:xN8elbmMZHGlJ23vrXcL5fyUMMBGLsGMVPUjS39ozGw=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 h1:o4JXh1EVt9k/+g42oCprj/FisM4qX9L3sZB3upGN2ZU=

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -13,37 +16,66 @@ const (
 // coreSlots is the per-core meter ceiling
 const coreSlots = 32
 
-const palette = `
-void pal3(out vec3 lo, out vec3 mid, out vec3 hi) {
-  if (u_pal < 0.5) {        // phosphor: the classic green screen
-    lo = vec3(0.16, 1.00, 0.55); mid = vec3(0.95, 0.90, 0.30); hi = vec3(1.00, 0.26, 0.36);
-  } else if (u_pal < 1.5) { // amber: a warmer old terminal
-    lo = vec3(1.00, 0.72, 0.24); mid = vec3(1.00, 0.48, 0.12); hi = vec3(1.00, 0.22, 0.16);
-  } else if (u_pal < 2.5) { // ice: cyan through violet
-    lo = vec3(0.26, 0.94, 1.00); mid = vec3(0.30, 0.55, 1.00); hi = vec3(0.72, 0.36, 1.00);
-  } else if (u_pal < 3.5) { // vaporwave: cyan, purple, hot pink
-    lo = vec3(0.00, 0.80, 1.00); mid = vec3(0.73, 0.40, 1.00); hi = vec3(1.00, 0.24, 0.65);
-  } else {                  // runner: amber through orange to deep red
-    lo = vec3(1.000, 0.698, 0.000); mid = vec3(1.000, 0.416, 0.000); hi = vec3(0.820, 0.039, 0.133);
-  }
-}
-
-bool isLight() { return u_pal > 3.5; }
-
+var palette = paletteGLSL() + `
 vec3 ramp(float t) {
   vec3 lo, mid, hi;
   pal3(lo, mid, hi);
   t = clamp(t, 0.0, 1.0);
+  if (u_pal > 4.5) {
+    return t < 0.55 ? mix(lo, mid, smoothstep(0.4, 0.55, t)) : mix(mid, hi, smoothstep(0.7, 0.85, t));
+  }
   return t < 0.55 ? mix(lo, mid, t / 0.55) : mix(mid, hi, (t - 0.55) / 0.45);
 }
 
 vec3 unlitCol() {
-  if (isLight()) return vec3(0.045, 0.055, 0.075);
+  if (isLight()) return vec3(0.30, 0.36, 0.44);
   vec3 lo, mid, hi;
   pal3(lo, mid, hi);
   return lo * 0.085;
 }
+
+float unlitCov() { return isLight() ? 0.22 : 1.0; }
+
+vec4 emit(vec3 p, float cov) {
+  if (isLight()) {
+    cov = clamp(cov, 0.0, 1.0);
+    return cov > 0.0025 ? vec4(p / cov, cov) : vec4(0.0);
+  }
+  return vec4(p, max(max(p.r, p.g), p.b));
+}
 `
+
+func paletteGLSL() string {
+	byPal := slices.Clone(themes)
+	slices.SortFunc(byPal, func(a, b theme) int { return cmp.Compare(a.Pal, b.Pal) })
+	var b strings.Builder
+	b.WriteString("void pal3(out vec3 lo, out vec3 mid, out vec3 hi) {\n")
+	for i, t := range byPal {
+		cond := fmt.Sprintf("if (u_pal < %.1f) ", t.Pal+0.5)
+		if i > 0 {
+			cond = "else " + cond
+		}
+		if i == len(byPal)-1 {
+			cond = "else "
+		}
+		fmt.Fprintf(&b, "  %s{ lo = %s; mid = %s; hi = %s; } // %s\n",
+			cond, vec3(t.Ramp[0]), vec3(t.Ramp[1]), vec3(t.Ramp[2]), t.Name)
+	}
+	b.WriteString("}\n\nbool isLight() {\n  return false")
+	for _, t := range byPal {
+		if t.Light {
+			fmt.Fprintf(&b, " || abs(u_pal - %.1f) < 0.5", t.Pal)
+		}
+	}
+	b.WriteString(";\n}\n")
+	return b.String()
+}
+
+func vec3(hex string) string {
+	v, _ := strconv.ParseUint(strings.TrimPrefix(hex, "#"), 16, 32)
+	return fmt.Sprintf("vec3(%.3f, %.3f, %.3f)",
+		float64(v>>16&0xff)/255, float64(v>>8&0xff)/255, float64(v&0xff)/255)
+}
 
 // uniformArray generates the boilerplate that turns N scalar uniforms into an
 // indexable array. GLSL has no dynamic indexing of uniforms, but a local
@@ -124,14 +156,16 @@ vec4 effect(vec2 uv) {
   float fresh = 1.0 - step(0.5, float(` + fmt.Sprint(n-1) + ` - idx));
   float born  = mix(1.0, smoothstep(0.0, 1.0, u_shift), fresh);
 
+  float glow = exp(-abs(lvl - v) * rows * 0.6) * 0.20 * have * born;
   vec3 col = ramp(lvl) * amt * born;
-  col += ramp(v) * exp(-abs(lvl - v) * rows * 0.6) * 0.20 * have * born; // crest glow
-  col += unlitCol() * (1.0 - amt);                                       // idle field
+  col += ramp(v) * glow;                                    // crest glow
+  col += unlitCol() * (1.0 - amt) * unlitCov();             // idle field
+  float cov = amt * born + glow + (1.0 - amt) * unlitCov();
   col *= dot * u_fade;
-  col += ramp(0.0) * probe * (0.05 + 0.35 * dot);                  // scrub cursor
-
-  float a = max(max(col.r, col.g), col.b);
-  return vec4(col, a);
+  cov *= dot * u_fade;
+  float cursor = probe * (0.05 + 0.35 * dot);
+  col += ramp(0.0) * cursor;                                // scrub cursor
+  return emit(col, cov + cursor);
 }`
 }
 
@@ -162,12 +196,11 @@ vec4 effect(vec2 uv) {
   float mask = smoothstep(0.0, 0.16, fy) * smoothstep(1.0, 0.84, fy);
   float on   = step(sv, v - 0.0001);
 
-  vec3 col = (ramp(sv) * on + unlitCol() * (1.0 - on)) * mask * bar;
-  float a = max(max(col.r, col.g), col.b);
-  return vec4(col, a);
+  vec3 col = (ramp(sv) * on + unlitCol() * unlitCov() * (1.0 - on)) * mask * bar;
+  return emit(col, (on + unlitCov() * (1.0 - on)) * mask * bar);
 }`
 
-const meterFrag = palette + `
+var meterFrag = palette + `
 vec3 tint(vec3 c, float h) {
   vec3 alt = vec3(c.b * 0.5 + c.g * 0.35, c.g * 0.55 + c.r * 0.15, c.r * 0.75 + c.g * 0.5);
   return mix(c, alt, clamp(h, 0.0, 1.0));
@@ -182,13 +215,12 @@ vec4 effect(vec2 uv) {
   float vmask = smoothstep(0.08, 0.92, 1.0 - abs(uv.y - 0.5) * 2.0);
 
   float on = step(sv, clamp(u_v, 0.0, 1.0) - 0.0001);
-  vec3 col = (tint(ramp(sv), u_hue) * on + unlitCol() * (1.0 - on)) * mask * vmask;
+  vec3 col = (tint(ramp(sv), u_hue) * on + unlitCol() * unlitCov() * (1.0 - on)) * mask * vmask;
+  float cov = (on + unlitCov() * (1.0 - on)) * mask * vmask;
 
-  float head = exp(-abs(sv - u_v) * segs * 0.9) * on;
-  col += tint(ramp(u_v), u_hue) * head * 0.5 * mask * vmask;
-
-  float a = max(max(col.r, col.g), col.b);
-  return vec4(col, a);
+  float head = exp(-abs(sv - u_v) * segs * 0.9) * on * 0.5 * mask * vmask;
+  col += tint(ramp(u_v), u_hue) * head;
+  return emit(col, cov + head);
 }`
 
 var backdropFrag = palette + `
@@ -262,6 +294,7 @@ vec3 daylight(vec2 uv) {
 }
 
 vec4 effect(vec2 uv) {
+  if (u_pal > 4.5) return vec4(0.0);
   if (u_pal > 3.5) return vec4(daylight(uv), 1.0);
   if (u_pal > 2.5) return vec4(vapor(uv), 1.0);
 
@@ -320,10 +353,13 @@ vec4 effect(vec2 uv) {
   return col;
 }`
 
+const crtPass = `vec4 effect(vec2 uv) { return src(uv); }`
+
 // titleFrag paints the header's nameplate
 var titleFrag = palette + `
 vec4 effect(vec2 uv) {
-  if (isLight()) {
+  if (u_pal > 4.5) return vec4(0.0);
+  if (u_pal > 3.5) {
     // Opaque, so the titlebar reads as chrome rather than as a translucent
     // panel floating over the city.
     vec3 col = mix(vec3(1.0), vec3(0.945, 0.955, 0.965), uv.y);

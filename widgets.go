@@ -269,15 +269,29 @@ func NewPlate() *Plate {
 type CRT struct {
 	node *caution.Node
 	pal  float64
+	on   bool
 }
 
-func Apply(n *caution.Node) *CRT {
-	c := &CRT{node: n}
-	c.SetPal(themes[startTheme].Pal)
+func Apply(n *caution.Node, on bool) *CRT {
+	c := &CRT{node: n, pal: themes[startTheme].Pal, on: on}
+	c.apply()
 	return c
 }
 
 func (c *CRT) SetPal(i float64) {
 	c.pal = i
-	c.node.Effect(caution.FX{Frag: crtFrag, Uniforms: map[string]float64{"u_pal": i}})
+	c.apply()
+}
+
+func (c *CRT) Set(on bool) {
+	c.on = on
+	c.apply()
+}
+
+func (c *CRT) apply() {
+	frag := crtPass
+	if c.on {
+		frag = crtFrag
+	}
+	c.node.Effect(caution.FX{Frag: frag, Uniforms: map[string]float64{"u_pal": c.pal}})
 }
