@@ -20,13 +20,13 @@ const (
 func procCols() []caution.Col {
 	return []caution.Col{
 		{Key: "pid", Title: "PID", Width: 62},
-		{Key: "user", Title: "USER", Width: 92},
-		{Key: "cpu", Title: "CPU%", Width: 60},
+		{Key: "user", Title: "User", Width: 92},
+		{Key: "cpu", Title: "CPU %", Width: 60},
 		{Key: "load", Title: "", Width: 74, Kind: "progress"},
-		{Key: "mem", Title: "MEM%", Width: 62},
+		{Key: "mem", Title: "Mem %", Width: 62},
 		{Key: "rss", Title: "RSS", Width: 82},
-		{Key: "thr", Title: "THR", Width: 48},
-		{Key: "command", Title: "COMMAND", Weight: 1},
+		{Key: "thr", Title: "Threads", Width: 64},
+		{Key: "command", Title: "Command", Weight: 1},
 	}
 }
 
@@ -35,12 +35,12 @@ func procCols() []caution.Col {
 // read first or the outline is unreadable.
 func treeCols() []caution.Col {
 	return []caution.Col{
-		{Key: "command", Title: "COMMAND", Weight: 1},
+		{Key: "command", Title: "Command", Weight: 1},
 		{Key: "pid", Title: "PID", Width: 62},
-		{Key: "user", Title: "USER", Width: 92},
-		{Key: "cpu", Title: "CPU%", Width: 60},
+		{Key: "user", Title: "User", Width: 92},
+		{Key: "cpu", Title: "CPU %", Width: 60},
 		{Key: "load", Title: "", Width: 74, Kind: "progress"},
-		{Key: "mem", Title: "MEM%", Width: 62},
+		{Key: "mem", Title: "Mem %", Width: 62},
 		{Key: "rss", Title: "RSS", Width: 82},
 	}
 }

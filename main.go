@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ const (
 // precisely or the crosshair points at a different sample than the readout.
 const (
 	contentPad = 12 // outer DockPanel padding
+	dockGap    = 10
 
 	// The header doubles as the window's titlebar when the system one is
 	// hidden. 66px matches TitlebarStyle "tall", which centres the traffic
@@ -47,11 +49,30 @@ const (
 	// rather than floating above the content.
 	titlebarH = 66
 	// Room on the left for those lights before our own content starts.
-	trafficLights = 92
-	framePad      = 12 // framed() body inset, each side
-	cpuDockGap    = 8
-	coreWidth     = 15 // px per core meter
+	lightsW    = 78
+	framePad   = 12 // framed() body inset, each side
+	cardHeadH  = 32
+	cpuDockGap = 8
+	coreWidth  = 15 // px per core meter
+	footerH    = 18
+	statH      = 42
 )
+
+const (
+	tierSmall = iota
+	tierNormal
+	tierWide
+)
+
+func tierFor(w float64) int {
+	switch {
+	case w < 1100:
+		return tierSmall
+	case w < 1600:
+		return tierNormal
+	}
+	return tierWide
+}
 
 // effects levels, dialled from the View menu.
 const (
@@ -65,8 +86,9 @@ const (
 // the shader panes read startTheme while they are being constructed. Seeding
 // their palette up front avoids a frame of the wrong colours.
 var (
-	startMotion int32 = fxFull
-	startTheme        = defaultTheme
+	startMotion  int32 = fxFull
+	startTheme         = defaultTheme
+	customChrome bool
 )
 
 // viewModeOf maps the persisted spelling to a process view mode.
@@ -108,6 +130,17 @@ type app struct {
 	plate    *Plate
 	crt      *CRT
 
+	tier       int
+	short      bool
+	detail     *caution.Node
+	fullscreen bool
+	header     *caution.Node
+	headRow    *caution.Node
+	cpuCard    *caution.Node
+	statsRow   *caution.Node
+	cards      []*caution.Node
+	rounded    []roundedNode
+
 	// cpu
 	cpuGraph  *Graph
 	cores     *Cores
@@ -115,29 +148,33 @@ type app struct {
 	cpuProbe  *caution.Node
 	probeText string // last readout written, so an unchanged one costs no patch
 	cpuLoad   *caution.Node
-	cpuMeta   *caution.Node
+	cpuCores  *caution.Node
 
 	// memory
 	memGraph  *Graph
 	memMeter  *Meter
 	swapMeter *Meter
-	memHead   *caution.Node
+	memPct    *caution.Node
+	memUsed   *caution.Node
 	memBreak  *caution.Node
 	swapHead  *caution.Node
 
 	// network
 	netRxGraph *Graph
 	netTxGraph *Graph
-	netHead    *caution.Node
+	netRx      *caution.Node
+	netTx      *caution.Node
 	netTotals  *caution.Node
 
 	// disk
-	diskIO    *caution.Node
+	diskRead  *caution.Node
+	diskWrite *caution.Node
 	diskRows  *caution.Node
 	diskMeter []*Meter
 
 	// thermal
-	tempHead  *caution.Node
+	tempPeak  *caution.Node
+	tempLabel *caution.Node
 	tempRows  *caution.Node
 	tempMeter []*Meter
 
@@ -167,12 +204,20 @@ type app struct {
 	saveCh     chan prefs
 	winW, winH int
 
+	crtOn   bool
+	setMenu func()
+
 	clock     *caution.Node
 	uptime    *caution.Node
 	status    *caution.Node
 	themeSel  *caution.Node
 	lastPct   int       // last percent written to the window title
 	lastTitle time.Time // when, so the Cocoa titlebar update stays rate-limited
+}
+
+type roundedNode struct {
+	n     *caution.Node
+	inner bool
 }
 
 func mount(s *caution.Session) *caution.Node {
@@ -192,18 +237,33 @@ func mount(s *caution.Session) *caution.Node {
 		sortKey: pf.SortKey, sortAsc: pf.SortAsc,
 		procMode: viewModeOf(pf.View),
 		winW:     pf.WinW, winH: pf.WinH,
+		crtOn:  pf.CRT,
 		saveCh: make(chan prefs, 8),
+		tier:   -1,
 	}
 	a.effects.Store(startMotion)
 	go a.writePrefs(s)
+	useFonts(s)
+	a.fullscreen = s.Fullscreen()
 	root := a.build()
 	a.buildProcView()
 	a.applyTheme(startTheme)
 	a.wireCommands()
 
+	vw, vh := s.Viewport()
+	if vw < 100 {
+		vw, vh = float64(a.winW), float64(a.winH)
+	}
+	a.layout(vw, vh)
+
+	s.OnFullscreen(func(on bool) {
+		a.fullscreen = on
+		a.fillHeader()
+	})
 	s.OnResize(func(w, h float64) {
+		a.layout(w, h)
 		// Remember the size for next launch. OnResize is client-debounced (~250ms)
-		if w >= 900 && h >= 600 {
+		if w >= minWinW && h >= minWinH {
 			a.winW, a.winH = int(w), int(h)
 			a.persist()
 		}
@@ -245,23 +305,22 @@ func mount(s *caution.Session) *caution.Node {
 func (a *app) build() *caution.Node {
 	a.backdrop = NewBackdrop()
 
+	a.cpuCard = a.buildCPU().Dock("top")
+	a.cards = []*caution.Node{a.buildMem(), a.buildNet(), a.buildDisk(), a.buildThermal()}
+	a.statsRow = caution.HStack().Gap(dockGap).Align("stretch").Dock("top")
+
 	content := caution.DockPanel().Kids(
 		a.buildHeader().Dock("top").H(titlebarH),
-		caution.DockPanel().Pad(contentPad).DockGap(10).Kids(
-			a.buildFooter().Dock("bottom").H(22),
-			a.buildCPU().Dock("top").H(214),
-			caution.HStack().Gap(10).Align("stretch").Dock("top").H(178).Kids(
-				a.buildMem().Fill(1.15),
-				a.buildNet().Fill(1),
-				a.buildDisk().Fill(1),
-				a.buildThermal().Fill(1),
-			),
+		caution.DockPanel().Pad(contentPad).DockGap(dockGap).Kids(
+			a.buildFooter().Dock("bottom").H(footerH),
+			a.cpuCard,
+			a.statsRow,
 			a.buildProcs(), // fill
 		),
 	)
 
 	stage := caution.Panel().Anchor(fill()).Kids(content.Anchor(fill()))
-	a.crt = Apply(stage)
+	a.crt = Apply(stage, a.crtOn)
 
 	return caution.Panel().Bg("$bg").Kids(
 		a.backdrop.Node().Anchor(fill()),
@@ -269,38 +328,90 @@ func (a *app) build() *caution.Node {
 	)
 }
 
+func (a *app) layout(w, h float64) {
+	t, short := tierFor(w), h < 760
+	if t == a.tier && short == a.short {
+		return
+	}
+	a.tier, a.short = t, short
+	cpuH, rowH, detailH := 214.0, 212.0, 66.0
+	switch {
+	case short:
+		cpuH, rowH, detailH = 140, 190, 52
+	case h >= 980:
+		cpuH, rowH = 250, 224
+	}
+	a.cpuCard.H(cpuH)
+	a.statsRow.H(rowH)
+	a.detail.H(detailH)
+	shown := a.cards
+	if t == tierSmall {
+		shown = a.cards[:2]
+	}
+	a.statsRow.Clear()
+	for i, c := range shown {
+		w := 1.0
+		if i == 0 {
+			w = 1.15
+		}
+		a.statsRow.Add(c.Fill(w))
+	}
+	a.fillHeader()
+}
+
+func (a *app) lightsInset() float64 {
+	if !customChrome || a.fullscreen {
+		return 0
+	}
+	return lightsW
+}
+
 func (a *app) buildHeader() *caution.Node {
 	a.plate = NewPlate()
-	a.clock = mono("--:--:--", 13, "$ink")
-	a.uptime = mono("up --", 11, "$inkDim")
+	a.clock = mono("--:--:--", 12, "$inkDim")
+	a.uptime = sans("up --", 11, "$inkFaint")
 
-	a.themeSel = caution.Select(themeNames(), startTheme).W(126).H(26).
+	a.themeSel = caution.Select(themeNames(), startTheme).W(120).
 		OnSelect(func(i int) { a.applyTheme(i) })
 
-	return caution.Panel().Clips().WindowDrag().Kids(
+	a.headRow = caution.HStack().Gap(18).Align("center")
+	a.header = caution.Panel().Clips().WindowDrag().Kids(
 		a.plate.Node().Anchor(fill()),
-		caution.HStack().Gap(16).Align("center").
-			Anchor(caution.A{Left: caution.Px(trafficLights), CenterY: caution.Px(0)}).Kids(
-			mono("ctop", 24, "$accent").Weight(700),
-			caution.VStack().Gap(2).Kids(
-				mono(a.st.Hostname, 13, "$ink").Weight(600),
-				mono(a.st.Platform+"  ·  kernel "+a.st.Kernel, 10, "$inkFaint"),
-			),
-			caution.VStack().Gap(2).Kids(
-				mono(a.st.CPUModel, 13, "$ink").Weight(600),
-				mono(fmt.Sprintf("%d logical cores  ·  %d physical", a.st.Cores, a.st.Physical), 10, "$inkFaint"),
-			),
-		),
-		caution.HStack().Gap(14).Align("center").
-			Anchor(caution.A{Right: caution.Px(16), CenterY: caution.Px(0)}).Kids(
-			caution.VStack().Gap(2).Align("end").Kids(a.clock, a.uptime),
-			a.themeSel,
-		),
+		caution.Panel().Bg("$edgeSoft").H(1).
+			Anchor(caution.A{Left: caution.Px(0), Right: caution.Px(0), Bottom: caution.Px(0)}),
+		a.headRow,
 	)
+	return a.header
+}
+
+func (a *app) fillHeader() {
+	if a.headRow == nil || a.tier < 0 {
+		return
+	}
+	a.headRow.Anchor(caution.A{
+		Left: caution.Px(14 + a.lightsInset()), Right: caution.Px(14), CenterY: caution.Px(0)})
+	a.headRow.Clear()
+	a.headRow.Add(caution.HStack().Gap(8).Align("center").Kids(
+		caution.Panel().Bg("$accent").Radius(3).W(10).H(10),
+		sans("ctop", 15, "$ink").Weight(650)))
+	a.headRow.Add(caution.Panel().W(4))
+	a.headRow.Add(caution.VStack().Gap(2).Kids(
+		sans(a.st.Hostname, 13, "$ink").Weight(600),
+		sans(a.st.Platform+" · kernel "+a.st.Kernel, 11, "$inkFaint"),
+	))
+	if a.tier == tierWide {
+		a.headRow.Add(caution.VStack().Gap(2).Kids(
+			sans(a.st.CPUModel, 13, "$ink").Weight(600),
+			sans(fmt.Sprintf("%d logical cores, %d physical", a.st.Cores, a.st.Physical), 11, "$inkFaint"),
+		))
+	}
+	a.headRow.Add(caution.Panel().Fill(1))
+	a.headRow.Add(caution.VStack().Gap(2).Align("end").Kids(a.clock, a.uptime))
+	a.headRow.Add(a.themeSel)
 }
 
 func (a *app) buildFooter() *caution.Node {
-	a.status = mono("starting collectors…", 10, "$inkFaint")
+	a.status = sans("Starting collectors…", 11, "$inkFaint")
 	return caution.Panel().Kids(
 		a.status.Anchor(caution.A{Left: caution.Px(4), CenterY: caution.Px(0)}),
 	)
@@ -328,7 +439,7 @@ func (a *app) probeCPU(x float64, toggle bool) {
 	a.syncProbe()
 }
 
-const noSampleText = "· nothing recorded there yet"
+const noSampleText = "Nothing recorded there yet"
 
 // syncProbe re-points the pinned crosshair at its sample and refreshes the
 // readout
@@ -362,7 +473,7 @@ func (a *app) syncProbe() {
 		}
 	}
 
-	if text := fmt.Sprintf("· %s: %.1f%%", when, v); text != a.probeText {
+	if text := fmt.Sprintf("%s: %.1f%%", when, v); text != a.probeText {
 		a.probeText = text
 		a.cpuProbe.SetText(text)
 	}
@@ -377,23 +488,23 @@ func (a *app) clearProbe() {
 func (a *app) buildCPU() *caution.Node {
 	a.cpuGraph = NewGraph(6, 100, 0, histWide)
 	a.cores = NewCores(a.st.Cores)
-	a.cpuNow = mono("--.-%", 26, "$ink").Weight(700)
-	a.cpuLoad = mono("load  --  --  --", 11, "$inkDim")
-	a.cpuMeta = mono("", 11, "$inkFaint")
-	a.cpuProbe = mono("", 12, "$accent").Weight(600)
+	a.cpuNow = headline("--.-%")
+	a.cpuLoad = headline("-- -- --")
+	a.cpuCores = headline(strconv.Itoa(a.st.Cores))
+	a.cpuProbe = sans("", 12, "$accent").Weight(600)
 
 	body := caution.DockPanel().DockGap(cpuDockGap).Kids(
-		caution.Panel().Dock("top").H(30).Kids(
-			caution.HStack().Gap(16).Align("center").
-				Anchor(caution.A{Left: caution.Px(0), CenterY: caution.Px(0)}).Kids(
-				a.cpuNow, a.cpuLoad, a.cpuMeta, a.cpuProbe,
-			),
+		caution.HStack().Gap(28).Align("center").Dock("top").H(statH).Kids(
+			stat(a.cpuNow, sans("total", 11, "$inkFaint")).W(92),
+			stat(a.cpuLoad, sans("load, 1, 5 and 15 min", 11, "$inkFaint")).W(190),
+			stat(a.cpuCores, sans("cores, "+a.st.CPUModel, 11, "$inkFaint")),
+			a.cpuProbe,
 		),
 		caution.Panel().Dock("right").W(a.coresPaneWidth()).Kids(
-			mono("per-core", 9, "$inkFaint").
+			sans("per core", 10.5, "$inkFaint").
 				Anchor(caution.A{Left: caution.Px(2), Top: caution.Px(0)}),
 			a.cores.Node().
-				Anchor(caution.A{Left: caution.Px(0), Right: caution.Px(0), Top: caution.Px(14), Bottom: caution.Px(0)}),
+				Anchor(caution.A{Left: caution.Px(0), Right: caution.Px(0), Top: caution.Px(16), Bottom: caution.Px(0)}),
 		),
 		caution.Panel().Kids(
 			a.cpuGraph.Node().Anchor(fill()),
@@ -402,74 +513,83 @@ func (a *app) buildCPU() *caution.Node {
 				OnDragTo(func(x, _ float64) { a.probeCPU(x, false) }),
 		),
 	)
-	return framed("cpu", body)
+	return a.framed("cpu", body)
 }
 
 func (a *app) buildMem() *caution.Node {
 	a.memGraph = NewGraph(5, 100, 0, histNarrow)
 	a.memMeter = NewMeter(0)
 	a.swapMeter = NewMeter(0)
-	a.memHead = mono("--", 13, "$ink").Weight(600)
-	a.memBreak = mono("", 10, "$inkFaint")
-	a.swapHead = mono("swap --", 10, "$inkDim")
+	a.memPct = headline("--")
+	a.memUsed = sans("used", 11, "$inkFaint")
+	a.memBreak = sans("", 11, "$inkFaint")
+	a.swapHead = sans("swap --", 11, "$inkDim")
 
 	body := caution.DockPanel().DockGap(5).Kids(
-		a.memHead.Dock("top").H(17),
-		a.memMeter.Node().Dock("top").H(11),
-		a.memBreak.Dock("top").H(13),
-		a.swapHead.Dock("top").H(13),
-		a.swapMeter.Node().Dock("top").H(8),
+		stat(a.memPct, a.memUsed).Dock("top").H(statH),
+		a.memMeter.Node().Dock("top").H(9),
+		a.memBreak.Dock("top").H(14),
+		a.swapHead.Dock("top").H(14),
+		a.swapMeter.Node().Dock("top").H(7),
 		a.memGraph.Node(),
 	)
-	return framed("memory", body)
+	return a.framed("memory", body)
 }
 
 func (a *app) buildNet() *caution.Node {
 	a.netRxGraph = NewGraph(5, 0, 64*1024, histNarrow)
 	a.netTxGraph = NewGraph(5, 0, 64*1024, histNarrow)
-	a.netHead = mono("--", 12, "$ink").Weight(600)
-	a.netTotals = mono("", 10, "$inkFaint")
+	a.netRx = headline("--")
+	a.netTx = headline("--")
+	a.netTotals = sans("", 11, "$inkFaint")
 
 	body := caution.DockPanel().DockGap(4).Kids(
-		a.netHead.Dock("top").H(16),
-		a.netTotals.Dock("top").H(13),
-		mono("▼ rx", 9, "$inkFaint").Dock("top").H(11),
-		a.netRxGraph.Node().Dock("top").H(38),
-		mono("▲ tx", 9, "$inkFaint").Dock("top").H(11),
+		caution.HStack().Gap(24).Align("center").Dock("top").H(statH).Kids(
+			stat(a.netRx, sans("received", 11, "$inkFaint")).W(100),
+			stat(a.netTx, sans("sent", 11, "$inkFaint")).W(100),
+		),
+		a.netTotals.Dock("top").H(16),
+		sans("received", 10, "$inkFaint").Dock("top").H(12),
+		a.netRxGraph.Node().Dock("top").H(34),
+		sans("sent", 10, "$inkFaint").Dock("top").H(12),
 		a.netTxGraph.Node(),
 	)
-	return framed("network", body)
+	return a.framed("network", body)
 }
 
 func (a *app) buildDisk() *caution.Node {
-	a.diskIO = mono("--", 12, "$ink").Weight(600)
+	a.diskRead = headline("--")
+	a.diskWrite = headline("--")
 	a.diskRows = caution.VStack().Gap(6).Align("stretch")
 
-	body := caution.DockPanel().DockGap(6).Kids(
-		a.diskIO.Dock("top").H(16),
-		mono("read / write throughput", 9, "$inkFaint").Dock("top").H(12),
+	body := caution.DockPanel().DockGap(8).Kids(
+		caution.HStack().Gap(24).Align("center").Dock("top").H(statH).Kids(
+			stat(a.diskRead, sans("read", 11, "$inkFaint")).W(100),
+			stat(a.diskWrite, sans("written", 11, "$inkFaint")).W(100),
+		),
 		a.diskRows,
 	)
-	return framed("disks", body)
+	return a.framed("disks", body)
 }
 
 func (a *app) buildThermal() *caution.Node {
-	a.tempHead = mono("--", 12, "$ink").Weight(600)
+	a.tempPeak = headline("--")
+	a.tempLabel = sans("peak", 11, "$inkFaint")
 	a.tempRows = caution.VStack().Gap(3).Align("stretch")
 
-	body := caution.DockPanel().DockGap(6).Kids(
-		a.tempHead.Dock("top").H(16),
+	body := caution.DockPanel().DockGap(8).Kids(
+		stat(a.tempPeak, a.tempLabel).Dock("top").H(statH),
 		a.tempRows,
 	)
-	return framed("thermal", body)
+	return a.framed("thermal", body)
 }
 
 func (a *app) buildProcs() *caution.Node {
-	a.procHead = mono("--", 11, "$inkDim")
+	a.procHead = sans("--", 11, "$inkFaint")
 	a.expanded = map[string]bool{}
 	a.reveal = map[string]bool{}
 
-	a.filterField = caution.TextField("").Placeholder("filter by name, user, or pid…").W(280).
+	a.filterField = caution.TextField("").Placeholder("Filter by name, user or PID").W(280).
 		OnInput(func(v string) {
 			a.filter = v
 			a.refreshProcs()
@@ -480,25 +600,19 @@ func (a *app) buildProcs() *caution.Node {
 
 	a.procHolder = caution.Panel()
 
-	a.detailHead = mono("no process selected", 10, "$inkFaint")
-	a.detailCmd = mono("click a row to see its full command line", 11, "$inkDim").
-		Wrap().Selectable()
+	a.detailHead = sans(noProcHead, 11, "$inkFaint")
+	a.detailCmd = mono(noProcCmd, 11.5, "$inkDim").Wrap().Selectable()
+	a.detail = a.round(caution.Panel().Dock("bottom").Bg("$panelInset").Clips(), true).Kids(
+		a.detailHead.Anchor(caution.A{Left: caution.Px(12), Top: caution.Px(8)}),
+		a.detailCmd.Anchor(caution.A{Left: caution.Px(12), Right: caution.Px(12), Top: caution.Px(26)}),
+	)
 
-	body := caution.DockPanel().DockGap(6).Kids(
-		caution.Panel().Dock("top").H(26).Kids(
-			caution.HStack().Gap(10).Align("center").
-				Anchor(caution.A{Left: caution.Px(0), CenterY: caution.Px(0)}).Kids(
-				a.filterField, a.modeSel,
-			),
-			a.procHead.Anchor(caution.A{Right: caution.Px(2), CenterY: caution.Px(0)}),
-		),
-		caution.Panel().Dock("bottom").H(70).Bg("$panelInset").Radius(6).Clips().Kids(
-			a.detailHead.Anchor(caution.A{Left: caution.Px(10), Top: caution.Px(6)}),
-			a.detailCmd.Anchor(caution.A{Left: caution.Px(10), Right: caution.Px(10), Top: caution.Px(21)}),
-		),
+	body := caution.DockPanel().DockGap(8).Kids(
+		caution.HStack().Gap(10).Align("center").Dock("top").H(28).Kids(a.filterField, a.modeSel),
+		a.detail,
 		a.procHolder,
 	)
-	return framed("processes", body)
+	return a.framed("processes", body, a.procHead)
 }
 
 func (a *app) setProcMode(mode int) {
@@ -539,29 +653,58 @@ func (a *app) setFilter(v string) {
 	a.refreshTable()
 }
 
+const (
+	noProcHead = "No process selected"
+	noProcCmd  = "Click a row to see its full command line."
+)
+
 func (a *app) showDetail() {
 	p, ok := a.selectedProc()
 	if !ok {
-		a.detailHead.SetText("no process selected")
-		a.detailCmd.SetText("click a row to see its full command line")
+		a.detailHead.SetText(noProcHead)
+		a.detailCmd.SetText(noProcCmd)
 		return
 	}
 	a.detailHead.SetText(fmt.Sprintf(
-		"pid %d · ppid %d · %s · %d threads · %s rss · %.1f%% mem · %.1f%% cpu",
+		"PID %d · parent %d · %s · %d threads · %s resident · %.1f%% memory · %.1f%% CPU",
 		p.PID, p.PPID, p.User, p.Threads, humanBytes(p.RSS), p.MemPct, p.CPU))
 	a.detailCmd.SetText(p.Command)
 }
 
-// framed wraps a panel body in the standard chrome: translucent fill so the
-// backdrop stays visible, a hairline border, and a corner title
-func framed(title string, body *caution.Node) *caution.Node {
-	return caution.Panel().Bg("$panel").Border("$edge", 1).Radius(8).Clips().Kids(
-		caution.Panel().Bg("$accent").Radius(1.5).W(3).H(10).
-			Anchor(caution.A{Left: caution.Px(11), Top: caution.Px(9)}),
-		mono(title, 10, "$accent").Weight(600).
-			Anchor(caution.A{Left: caution.Px(19), Top: caution.Px(7)}),
-		body.Anchor(caution.A{Left: caution.Px(12), Right: caution.Px(12), Top: caution.Px(25), Bottom: caution.Px(10)}),
+// framed wraps a panel body in the standard chrome: the theme's panel fill, a
+// hairline border, and a corner title
+func (a *app) framed(title string, body *caution.Node, extra ...*caution.Node) *caution.Node {
+	c := a.round(caution.Panel().Bg("$panel").Border("$edgeSoft", 1).Clips(), false).Kids(
+		sans(strings.ToUpper(title), 11, "$inkDim").Weight(650).
+			Anchor(caution.A{Left: caution.Px(14), Top: caution.Px(10)}),
+		body.Anchor(caution.A{
+			Left: caution.Px(framePad), Right: caution.Px(framePad),
+			Top: caution.Px(cardHeadH), Bottom: caution.Px(10)}),
 	)
+	if len(extra) > 0 {
+		c.Add(caution.HStack().Gap(8).Align("center").H(22).
+			Anchor(caution.A{Right: caution.Px(14), Top: caution.Px(5)}).Kids(extra...))
+	}
+	return c
+}
+
+func (a *app) round(n *caution.Node, inner bool) *caution.Node {
+	a.rounded = append(a.rounded, roundedNode{n, inner})
+	return n.Radius(a.radiusFor(themes[startTheme], inner))
+}
+
+func (a *app) radiusFor(t theme, inner bool) float64 {
+	r := panelRadius(t)
+	if inner {
+		r = max(0, r-2)
+	}
+	return r
+}
+
+func headline(text string) *caution.Node { return sans(text, 21, "$ink").Weight(650) }
+
+func stat(value, label *caution.Node) *caution.Node {
+	return caution.VStack().Gap(1).Align("start").Kids(value, label)
 }
 
 func (a *app) writePrefs(s *caution.Session) {
@@ -593,7 +736,7 @@ func (a *app) persist() {
 	case a.saveCh <- prefs{
 		Theme: themes[a.themeIdx].Name, Motion: motionName(a.effects.Load()),
 		View: view, SortKey: a.sortKey, SortAsc: a.sortAsc,
-		WinW: a.winW, WinH: a.winH,
+		CRT: a.crtOn, WinW: a.winW, WinH: a.winH,
 	}:
 	default: // full: a newer snapshot is already queued, drop this one
 	}
@@ -606,10 +749,10 @@ func (a *app) wireCommands() {
 	sortItems := []caution.MenuItem{}
 	for _, c := range []struct{ title, key, combo string }{
 		{"Sort by CPU", "cpu", "shift+cmd+c"},
-		{"Sort by Memory", "mem", "shift+cmd+m"},
-		{"Sort by Resident Size", "rss", "shift+cmd+r"},
+		{"Sort by memory", "mem", "shift+cmd+m"},
+		{"Sort by resident size", "rss", "shift+cmd+r"},
 		{"Sort by PID", "pid", "shift+cmd+i"},
-		{"Sort by Name", "command", "shift+cmd+n"},
+		{"Sort by name", "command", "shift+cmd+n"},
 	} {
 		key := c.key
 		a.ses.OnKey(c.combo, func() { a.sortBy(key) })
@@ -618,12 +761,17 @@ func (a *app) wireCommands() {
 		})
 	}
 
-	themeItems := make([]caution.MenuItem, len(themes))
+	var themeItems []caution.MenuItem
 	for i, t := range themes {
-		themeItems[i] = caution.MenuItem{
-			Title: t.Name, Key: strconv.Itoa(i + 1), OnPick: func() { a.applyTheme(i) },
+		if i > 0 && t.Classic && !themes[i-1].Classic {
+			themeItems = append(themeItems, caution.MenuItem{Sep: true})
 		}
-		a.ses.OnKey("cmd+"+strconv.Itoa(i+1), func() { a.applyTheme(i) })
+		item := caution.MenuItem{Title: t.Name, OnPick: func() { a.applyTheme(i) }}
+		if i < 9 {
+			item.Key = strconv.Itoa(i + 1)
+			a.ses.OnKey("cmd+"+item.Key, func() { a.applyTheme(i) })
+		}
+		themeItems = append(themeItems, item)
 	}
 
 	focusFilter := func() { a.filterField.Focus() }
@@ -668,27 +816,49 @@ func (a *app) wireCommands() {
 		}
 	}
 
-	a.ses.SetMenu(
-		caution.Menu{Title: "View", Items: []caution.MenuItem{
-			{Title: "Theme", Items: themeItems},
-			{Sep: true},
-			{Title: "Motion", Items: []caution.MenuItem{
-				{Title: "Full (30 fps)", OnPick: setFX(fxFull)},
-				{Title: "Reduced (15 fps)", OnPick: setFX(fxReduced)},
-				{Title: "Off (repaint only on new data)", OnPick: setFX(fxOff)},
+	a.ses.OnKey("cmd+e", func() { a.toggleCRT(); a.setMenu() })
+
+	a.setMenu = func() {
+		a.ses.SetMenu(
+			caution.Menu{Title: "View", Items: []caution.MenuItem{
+				{Title: "Theme", Items: themeItems},
+				{Title: "CRT effect: " + onoff(a.crtOn), Key: "e", OnPick: func() {
+					a.toggleCRT()
+					a.setMenu()
+				}},
+				{Sep: true},
+				{Title: "Motion", Items: []caution.MenuItem{
+					{Title: "Full (30 fps)", OnPick: setFX(fxFull)},
+					{Title: "Reduced (15 fps)", OnPick: setFX(fxReduced)},
+					{Title: "Off (repaint only on new data)", OnPick: setFX(fxOff)},
+				}},
+				{Sep: true},
+				{Title: "Freeze process list", Key: "p", OnPick: toggleFreeze},
 			}},
-			{Sep: true},
-			{Title: "Freeze Process List", Key: "p", OnPick: toggleFreeze},
-		}},
-		caution.Menu{Title: "Processes", Items: append(sortItems,
-			caution.MenuItem{Sep: true},
-			caution.MenuItem{Title: "Focus Filter", Key: "f", OnPick: focusFilter},
-			caution.MenuItem{Title: "Clear Filter", Key: "k", OnPick: clearFilter},
-			caution.MenuItem{Sep: true},
-			caution.MenuItem{Title: "Scroll to Selection", OnPick: revealSelected},
-			caution.MenuItem{Title: "Deselect", Key: "shift+cmd+a", OnPick: deselect},
-		)},
-	)
+			caution.Menu{Title: "Processes", Items: append(slices.Clone(sortItems),
+				caution.MenuItem{Sep: true},
+				caution.MenuItem{Title: "Focus filter", Key: "f", OnPick: focusFilter},
+				caution.MenuItem{Title: "Clear filter", Key: "k", OnPick: clearFilter},
+				caution.MenuItem{Sep: true},
+				caution.MenuItem{Title: "Scroll to selection", OnPick: revealSelected},
+				caution.MenuItem{Title: "Deselect", Key: "shift+cmd+a", OnPick: deselect},
+			)},
+		)
+	}
+	a.setMenu()
+}
+
+func (a *app) toggleCRT() {
+	a.crtOn = !a.crtOn
+	a.crt.Set(a.crtOn)
+	a.persist()
+}
+
+func onoff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }
 
 func (a *app) sortBy(key string) {
@@ -714,23 +884,22 @@ func (a *app) applyFast(f sys.Fast) {
 	a.cores.Set(f.CPUCores)
 	a.cpuNow.SetText(fmt.Sprintf("%.1f%%", f.CPUTotal))
 	a.cpuNow.SetColor(loadColor(f.CPUTotal / 100))
-	a.cpuLoad.SetText(fmt.Sprintf("load %.2f  %.2f  %.2f", f.Load[0], f.Load[1], f.Load[2]))
-	a.cpuMeta.SetText(fmt.Sprintf("· %d cores · %s", a.st.Cores, a.st.CPUModel))
+	a.cpuLoad.SetText(fmt.Sprintf("%.2f %.2f %.2f", f.Load[0], f.Load[1], f.Load[2]))
 
 	if f.MemTotal > 0 {
 		used := float64(f.MemUsed) / float64(f.MemTotal)
 		a.memGraph.Push(used * 100)
 		a.memMeter.Set(used)
-		a.memHead.SetText(fmt.Sprintf("%s / %s   %.1f%%",
-			humanBytes(f.MemUsed), humanBytes(f.MemTotal), used*100))
-		a.memHead.SetColor(loadColor(used))
+		a.memPct.SetText(fmt.Sprintf("%.1f%%", used*100))
+		a.memPct.SetColor(loadColor(used))
+		a.memUsed.SetText(fmt.Sprintf("used, %s of %s", humanBytes(f.MemUsed), humanBytes(f.MemTotal)))
 		a.memBreak.SetText(fmt.Sprintf("wired %s · active %s · available %s",
 			humanBytes(f.MemWired), humanBytes(f.MemActive), humanBytes(f.MemAvail)))
 	}
 	if f.SwapTotal > 0 {
 		sw := float64(f.SwapUsed) / float64(f.SwapTotal)
 		a.swapMeter.Set(sw)
-		a.swapHead.SetText(fmt.Sprintf("swap %s / %s  (%.0f%%)",
+		a.swapHead.SetText(fmt.Sprintf("swap %s of %s, %.0f%%",
 			humanBytes(f.SwapUsed), humanBytes(f.SwapTotal), sw*100))
 	} else {
 		a.swapHead.SetText("swap disabled")
@@ -742,11 +911,13 @@ func (a *app) applyFast(f sys.Fast) {
 	if iface == "" {
 		iface = "n/a"
 	}
-	a.netHead.SetText(fmt.Sprintf("▼ %s   ▲ %s", humanRate(f.NetRx), humanRate(f.NetTx)))
-	a.netTotals.SetText(fmt.Sprintf("%s · %s in / %s out since boot",
+	a.netRx.SetText(humanRate(f.NetRx))
+	a.netTx.SetText(humanRate(f.NetTx))
+	a.netTotals.SetText(fmt.Sprintf("%s · %s in, %s out since boot",
 		iface, humanBytes(f.NetRxTotal), humanBytes(f.NetTxTotal)))
 
-	a.diskIO.SetText(fmt.Sprintf("▼ %s   ▲ %s", humanRate(f.DiskRead), humanRate(f.DiskWrite)))
+	a.diskRead.SetText(humanRate(f.DiskRead))
+	a.diskWrite.SetText(humanRate(f.DiskWrite))
 
 	if pct := int(f.CPUTotal + 0.5); pct != a.lastPct && f.Time.Sub(a.lastTitle) >= titleEvery {
 		a.lastPct, a.lastTitle = pct, f.Time
@@ -793,17 +964,17 @@ func (a *app) animate(frac float64) {
 }
 
 func (a *app) refreshStatus() {
-	fps := "motion off"
+	fps := "Motion off"
 	switch a.effects.Load() {
 	case fxFull:
 		fps = fmt.Sprintf("%d fps", pumpHz)
 	case fxReduced:
 		fps = fmt.Sprintf("%d fps", pumpHz/2)
 	}
-	state := fmt.Sprintf("sampling %v · processes %v · %s · %d graph samples retained",
+	state := fmt.Sprintf("Sampling every %v, processes every %v · %s · %d samples of history",
 		fastEvery, slowEvery, fps, histWide)
 	if a.frozen {
-		state = "process list FROZEN (⌘P to resume) · " + state
+		state = "Process list frozen, ⌘P resumes · " + state
 	}
 	a.status.SetText(state)
 }
@@ -827,8 +998,8 @@ func (a *app) setDisks(disks []sys.Disk) {
 			m.SetPal(a.pal)
 			a.diskMeter = append(a.diskMeter, m)
 			a.diskRows.Add(caution.VStack().Gap(3).Align("stretch").Kids(
-				mono(diskCaption(d), 10, "$inkDim"),
-				m.Node().Fixed(8),
+				sans(diskCaption(d), 11, "$inkDim"),
+				m.Node().Fixed(7),
 			))
 		}
 	}
@@ -847,12 +1018,14 @@ func (a *app) setDisks(disks []sys.Disk) {
 
 func (a *app) setTemps(temps []sys.Temp) {
 	if len(temps) == 0 {
-		a.tempHead.SetText("no sensors")
+		a.tempPeak.SetText("--")
+		a.tempLabel.SetText("no sensors")
 		a.tempRows.Clear()
 		a.tempMeter = a.tempMeter[:0]
 		return
 	}
-	a.tempHead.SetText(fmt.Sprintf("%.0f °C peak", temps[0].C))
+	a.tempPeak.SetText(fmt.Sprintf("%.0f °C", temps[0].C))
+	a.tempLabel.SetText("peak")
 
 	rows := sys.GroupTemps(temps)
 	if len(rows) != len(a.tempMeter) {
@@ -862,8 +1035,8 @@ func (a *app) setTemps(temps []sys.Temp) {
 			m := NewMeter(0)
 			m.SetPal(a.pal)
 			a.tempMeter = append(a.tempMeter, m)
-			a.tempRows.Add(caution.Panel().Fixed(14).Kids(
-				mono(tempCaption(t), 10, "$inkDim").
+			a.tempRows.Add(caution.Panel().Fixed(16).Kids(
+				mono(tempCaption(t), 10.5, "$inkDim").
 					Anchor(caution.A{Left: caution.Px(0), CenterY: caution.Px(0)}),
 				m.Node().Anchor(caution.A{
 					Left: caution.Px(tempLabelW), Right: caution.Px(0),
@@ -903,7 +1076,7 @@ func tempCaption(t sys.Temp) string {
 }
 
 func diskCaption(d sys.Disk) string {
-	return fmt.Sprintf("%s   %s / %s   %.0f%%",
+	return fmt.Sprintf("%s · %s of %s · %.0f%%",
 		d.Mount, humanBytes(d.Used), humanBytes(d.Total), d.Percent)
 }
 
@@ -971,9 +1144,9 @@ func (a *app) updateProcHead(shown int) {
 	for _, p := range a.procs {
 		busy += p.CPU
 	}
-	label := fmt.Sprintf("%d processes · %.0f%% total cpu", shown, busy)
+	label := fmt.Sprintf("%d processes · %.0f%% total CPU", shown, busy)
 	if shown != len(a.procs) {
-		label = fmt.Sprintf("%d of %d processes · %.0f%% total cpu", shown, len(a.procs), busy)
+		label = fmt.Sprintf("%d of %d processes · %.0f%% total CPU", shown, len(a.procs), busy)
 	}
 	a.procHead.SetText(label)
 }
@@ -1006,7 +1179,16 @@ func (a *app) applyTheme(i int) {
 	a.themeIdx = i
 	a.pal = t.Pal
 	a.ses.SetTheme(t.Tokens)
+	a.ses.SetMetrics(metricsFor(t))
 	a.themeSel.SetProp("selected", i)
+	for _, r := range a.rounded {
+		r.n.Radius(a.radiusFor(t, r.inner))
+	}
+	if t.Classic {
+		a.header.Bg("#00000000")
+	} else {
+		a.header.Bg("$titlebar")
+	}
 
 	a.backdrop.SetPal(t.Pal)
 	a.plate.SetPal(t.Pal)
@@ -1038,6 +1220,10 @@ func loadColor(frac float64) string {
 	}
 }
 
+func sans(text string, size float64, color string) *caution.Node {
+	return caution.Label(text).FontSize(size).Color(color)
+}
+
 func mono(text string, size float64, color string) *caution.Node {
 	return caution.Label(text).Mono().FontSize(size).Color(color)
 }
@@ -1058,6 +1244,8 @@ func main() {
 	shot := flag.String("shot", "", "render one frame offscreen to this PNG and exit")
 	settle := flag.Float64("settle", 1200, "milliseconds to let data arrive before -shot")
 	clicks := flag.String("clicks", "", `synthetic input before -shot, e.g. "600,300@200"`)
+	shotW := flag.Int("w", 1440, "window width for -shot")
+	shotH := flag.Int("h", 900, "window height for -shot")
 	flag.Parse()
 
 	pf := loadPrefs()
@@ -1073,8 +1261,9 @@ func main() {
 
 	w, h := pf.WinW, pf.WinH
 	if *shot != "" {
-		w, h = 1440, 900
+		w, h = *shotW, *shotH
 	}
+	customChrome = !*systemBar
 
 	caution.ServeClient()
 	if *serve && !native.InBundle() {
@@ -1083,7 +1272,7 @@ func main() {
 	}
 	if err := native.Run(mount, native.Options{
 		Title: "ctop", W: w, H: h, MaxFPS: motionFPS(startMotion),
-		CustomTitlebar: !*systemBar, TitlebarStyle: "tall",
+		CustomTitlebar: customChrome, TitlebarStyle: "tall",
 		Shot: *shot, SettleMs: *settle, Clicks: *clicks,
 	}); err != nil {
 		log.Fatal(err)

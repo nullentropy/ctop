@@ -12,9 +12,15 @@ type prefs struct {
 	View    string `json:"view"`
 	SortKey string `json:"sortKey"`
 	SortAsc bool   `json:"sortAsc"`
+	CRT     bool   `json:"crt"`
 	WinW    int    `json:"winW"`
 	WinH    int    `json:"winH"`
 }
+
+const (
+	minWinW = 640
+	minWinH = 460
+)
 
 func defaultPrefs() prefs {
 	return prefs{
@@ -37,7 +43,9 @@ func loadPrefs() prefs {
 		_ = json.Unmarshal(data, &p) // best-effort; defaults survive a parse error
 	}
 	d := defaultPrefs()
-	if _, ok := themeIndex(p.Theme); !ok {
+	if i, ok := themeIndex(p.Theme); ok {
+		p.Theme = themes[i].Name
+	} else {
 		p.Theme = d.Theme
 	}
 	if _, ok := motionLevel(p.Motion); !ok {
@@ -49,10 +57,10 @@ func loadPrefs() prefs {
 	if !sortableKeys[p.SortKey] {
 		p.SortKey, p.SortAsc = d.SortKey, d.SortAsc
 	}
-	if p.WinW < 900 {
+	if p.WinW < minWinW {
 		p.WinW = d.WinW
 	}
-	if p.WinH < 600 {
+	if p.WinH < minWinH {
 		p.WinH = d.WinH
 	}
 	return p
@@ -77,15 +85,6 @@ func savePrefs(p prefs) {
 var sortableKeys = map[string]bool{
 	"pid": true, "user": true, "cpu": true, "mem": true,
 	"rss": true, "thr": true, "command": true,
-}
-
-func themeIndex(name string) (int, bool) {
-	for i, t := range themes {
-		if t.Name == name {
-			return i, true
-		}
-	}
-	return defaultTheme, false
 }
 
 func motionLevel(s string) (int32, bool) {
