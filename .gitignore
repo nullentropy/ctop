@@ -7,3 +7,4 @@ ctop.app/
 !docs/screenshots/*.png
 go.work
 go.work.sum
+/release/
