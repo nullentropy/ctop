@@ -47,23 +47,23 @@ func (a *app) setStatusItem(procs []sys.Proc) {
 		Title: fmt.Sprintf("cpu %.0f  mem %.0f", f.CPUTotal, mem),
 		Size:  11,
 		Spans: []caution.StatusSpan{
-			{Text: "cpu ", Tone: "dim"},
+			{Text: "cpu ", Tone: caution.ToneDim},
 			{Text: fmt.Sprintf("%.0f", f.CPUTotal), Tone: cpuTone(f.CPUTotal)},
-			{Text: "  mem ", Tone: "dim"},
+			{Text: "  mem ", Tone: caution.ToneDim},
 			{Text: fmt.Sprintf("%.0f", mem)},
 		},
 		Items: items,
 	})
 }
 
-func cpuTone(pct float64) string {
+func cpuTone(pct float64) caution.Tone {
 	switch {
 	case pct > 85:
-		return "crit"
+		return caution.ToneCrit
 	case pct > 60:
-		return "warn"
+		return caution.ToneWarn
 	}
-	return ""
+	return caution.TonePlain
 }
 
 func topProc(procs []sys.Proc) (sys.Proc, bool) {

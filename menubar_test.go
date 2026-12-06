@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/nullentropy/caution"
 	"github.com/nullentropy/ctop/sys"
 )
 
@@ -29,7 +30,7 @@ func TestTopProcPicksTheBusiest(t *testing.T) {
 }
 
 func TestCPUToneFollowsTheWindowThresholds(t *testing.T) {
-	for pct, want := range map[float64]string{12: "", 60: "", 61: "warn", 85: "warn", 86: "crit"} {
+	for pct, want := range map[float64]caution.Tone{12: caution.TonePlain, 60: caution.TonePlain, 61: caution.ToneWarn, 85: caution.ToneWarn, 86: caution.ToneCrit} {
 		if got := cpuTone(pct); got != want {
 			t.Errorf("cpuTone(%v) = %q, want %q", pct, got, want)
 		}
