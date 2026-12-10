@@ -3,7 +3,7 @@ module github.com/nullentropy/ctop
 go 1.26
 
 require (
-	github.com/nullentropy/caution v1.2.0
+	github.com/nullentropy/caution v1.7.1
 	github.com/shirou/gopsutil/v4 v4.26.7
 )
 
@@ -18,6 +18,7 @@ require (
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
+	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/rs/zerolog v1.35.1 // indirect
 	github.com/tklauser/go-sysconf v0.3.16 // indirect
 	github.com/tklauser/numcpus v0.11.0 // indirect
