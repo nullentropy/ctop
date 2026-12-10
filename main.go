@@ -91,6 +91,7 @@ var (
 	startTheme         = defaultTheme
 	customChrome bool
 	menuBar      bool
+	fakeData     bool
 )
 
 // viewModeOf maps the persisted spelling to a process view mode.
@@ -227,9 +228,16 @@ type roundedNode struct {
 	inner bool
 }
 
+func startCollector(ctx context.Context) (*sys.Collector, error) {
+	if fakeData {
+		return sys.StartFake(ctx, fastEvery, slowEvery), nil
+	}
+	return sys.Start(ctx, fastEvery, slowEvery)
+}
+
 func mount(s *caution.Session) *caution.Node {
 	ctx, cancel := context.WithCancel(context.Background())
-	col, err := sys.Start(ctx, fastEvery, slowEvery)
+	col, err := startCollector(ctx)
 	if err != nil {
 		cancel()
 		return caution.Panel().Bg("#0b0f0d").Kids(
@@ -1286,6 +1294,7 @@ func main() {
 	}
 	customChrome = !*systemBar
 	menuBar = runtime.GOOS == "darwin" && !*serve && *shot == ""
+	fakeData = *shot != ""
 
 	caution.ServeClient()
 	if *serve && !native.InBundle() {
