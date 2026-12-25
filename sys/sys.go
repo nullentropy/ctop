@@ -2,6 +2,7 @@ package sys
 
 import (
 	"context"
+	"os/user"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,8 +13,6 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/load"
 	"github.com/shirou/gopsutil/v4/mem"
-	"github.com/shirou/gopsutil/v4/net"
-	"github.com/shirou/gopsutil/v4/process"
 )
 
 type Static struct {
@@ -207,20 +206,20 @@ func rate(cur, prev uint64, secs float64) float64 {
 // readNet sums every physical interface and names the busiest one, so a
 // machine on ethernet and wifi at once still reports its real throughput.
 func readNet() counters {
-	cs, err := net.IOCounters(true)
+	cs, err := readIfaces()
 	if err != nil {
 		return counters{}
 	}
 	var out counters
 	var best uint64
 	for _, c := range cs {
-		if !keepIface(c.Name) {
+		if !keepIface(c.name) {
 			continue
 		}
-		out.a += c.BytesRecv
-		out.b += c.BytesSent
-		if c.BytesRecv+c.BytesSent > best {
-			best, out.name = c.BytesRecv+c.BytesSent, c.Name
+		out.a += c.rx
+		out.b += c.tx
+		if c.rx+c.tx > best {
+			best, out.name = c.rx+c.tx, c.name
 		}
 	}
 	return out
@@ -287,58 +286,47 @@ type cpuMark struct {
 // instantaneous percentage by differencing against the previous scan. prev is
 // mutated in place and pruned of processes that have exited.
 func scanProcs(prev map[int32]cpuMark, users map[uint32]string, memTotal uint64) []Proc {
-	ps, err := process.Processes()
+	rows, err := readProcs()
 	if err != nil {
 		return nil
 	}
 	now := time.Now()
-	out := make([]Proc, 0, len(ps))
-	seen := make(map[int32]bool, len(ps))
+	out := make([]Proc, 0, len(rows))
+	seen := make(map[int32]bool, len(rows))
 
-	for _, p := range ps {
-		ts, err := p.Times()
-		if err != nil {
-			continue // gone, or ours to read: skip rather than show a ghost
-		}
-		seen[p.Pid] = true
-		used := ts.User + ts.System
+	for _, r := range rows {
+		seen[r.pid] = true
 
 		var pct float64
-		if m, ok := prev[p.Pid]; ok {
-			if dt := now.Sub(m.at).Seconds(); dt > 0 && used >= m.secs {
-				pct = (used - m.secs) / dt * 100
+		if m, ok := prev[r.pid]; ok {
+			if dt := now.Sub(m.at).Seconds(); dt > 0 && r.cpu >= m.secs {
+				pct = (r.cpu - m.secs) / dt * 100
 			}
 		}
-		prev[p.Pid] = cpuMark{secs: used, at: now}
+		prev[r.pid] = cpuMark{secs: r.cpu, at: now}
 
-		pr := Proc{PID: p.Pid, CPU: pct}
-		pr.Name, _ = p.Name()
-		pr.PPID, _ = p.Ppid()
-		pr.Threads, _ = p.NumThreads()
-		// Root-owned processes deny these to an unprivileged reader; the zero
-		// value is the honest answer rather than a reason to drop the row.
-		if mi, err := p.MemoryInfo(); err == nil && mi != nil {
-			pr.RSS = mi.RSS
-			pr.MemPct = float64(mi.RSS) / float64(memTotal) * 100
+		pr := Proc{
+			PID: r.pid, PPID: r.ppid, Name: r.name, CPU: pct, Threads: r.threads,
+			RSS: r.rss, MemPct: float64(r.rss) / float64(memTotal) * 100,
 		}
-		if uids, err := p.Uids(); err == nil && len(uids) > 0 {
-			uid := uint32(uids[0])
-			un, ok := users[uid]
+		if r.hasUID {
+			un, ok := users[r.uid]
 			if !ok {
-				un, _ = p.Username()
-				users[uid] = un
+				if u, err := user.LookupId(strconv.FormatUint(uint64(r.uid), 10)); err == nil {
+					un = u.Username
+				}
+				users[r.uid] = un
 			}
 			pr.User = un
 		}
-		if cmd, err := p.Cmdline(); err == nil && cmd != "" {
-			pr.Command = cmd
-		} else {
+		pr.Command = r.cmdline
+		if pr.Command == "" {
 			pr.Command = pr.Name
 		}
 		if pr.Command == "" {
 			// Some root-owned processes deny both the name and the argv to an
 			// unprivileged reader. Naming them by pid beats a blank row.
-			pr.Command = "[pid " + strconv.Itoa(int(p.Pid)) + "]"
+			pr.Command = "[pid " + strconv.Itoa(int(r.pid)) + "]"
 		}
 		out = append(out, pr)
 	}
@@ -349,6 +337,17 @@ func scanProcs(prev map[int32]cpuMark, users map[uint32]string, memTotal uint64)
 		}
 	}
 	return out
+}
+
+type procRow struct {
+	pid, ppid int32
+	uid       uint32
+	hasUID    bool
+	name      string
+	cmdline   string
+	cpu       float64
+	rss       uint64
+	threads   int32
 }
 
 // readDisks lists real filesystems. macOS mounts a dozen synthetic volumes

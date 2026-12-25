@@ -7,7 +7,7 @@ import (
 )
 
 type pane struct {
-	node *caution.Node
+	node *caution.ShaderNode
 	u    map[string]float64
 }
 
@@ -28,7 +28,7 @@ func (p *pane) set(k string, v float64) bool {
 func (p *pane) SetPal(i float64) { p.set("u_pal", i) }
 
 // Node exposes the widget for tree building
-func (p *pane) Node() *caution.Node { return p.node }
+func (p *pane) Node() *caution.ShaderNode { return p.node }
 
 type Graph struct {
 	pane
@@ -202,14 +202,23 @@ func (c *Cores) Set(pct []float64) {
 }
 
 func (c *Cores) Ease(alpha float64) bool {
-	changed := false
+	var changed map[string]float64
 	for i := range coreSlots {
 		c.cur[i] = ease(c.cur[i], c.target[i], alpha)
-		if c.set(coreUniform(i), round3(c.cur[i])) {
-			changed = true
+		k, v := coreUniform(i), round3(c.cur[i])
+		if c.u[k] == v {
+			continue
 		}
+		c.u[k] = v
+		if changed == nil {
+			changed = map[string]float64{}
+		}
+		changed[k] = v
 	}
-	return changed
+	if changed != nil {
+		c.node.SetUniforms(changed)
+	}
+	return changed != nil
 }
 
 type Meter struct {
@@ -267,12 +276,12 @@ func NewPlate() *Plate {
 }
 
 type CRT struct {
-	node *caution.Node
+	node *caution.PanelNode
 	pal  float64
 	on   bool
 }
 
-func Apply(n *caution.Node, on bool) *CRT {
+func Apply(n *caution.PanelNode, on bool) *CRT {
 	c := &CRT{node: n, pal: themes[startTheme].Pal, on: on}
 	c.apply()
 	return c

@@ -23,8 +23,8 @@ github.com/mattn/go-colorable v0.1.14 h1:9A9LHSqF/7dyVVX6g0U9cwm9pG3kP9gSzcuIPHP
 github.com/mattn/go-colorable v0.1.14/go.mod h1:6LmQG8QLFO4G5z1gPvYEzlUgJ2wF+stgPZH1UqBm1s8=
 github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=
 github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
-github.com/nullentropy/caution v1.7.1 h1:i/aK7vYK+cBTG/sCeybi/8Lih+aav2jWMDPh6KclyEA=
-github.com/nullentropy/caution v1.7.1/go.mod h1:qu4AhXDibklgw1hXzr1CqPdZQXbPOOJh+VoTn5zSygk=
+github.com/nullentropy/caution v1.10.0 h1:AmohTCb7sIVAfD2AiFt4Sf0oSn15lwcp0VD2w+CJhZA=
+github.com/nullentropy/caution v1.10.0/go.mod h1:HHj4blA8A20+i/wIuwD5rFWTMiJDPC2FMAIjDB3Ik5s=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 h1:o4JXh1EVt9k/+g42oCprj/FisM4qX9L3sZB3upGN2ZU=

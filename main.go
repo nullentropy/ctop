@@ -135,64 +135,64 @@ type app struct {
 
 	tier       int
 	short      bool
-	detail     *caution.Node
+	detail     *caution.PanelNode
 	fullscreen bool
-	header     *caution.Node
-	headRow    *caution.Node
-	cpuCard    *caution.Node
-	statsRow   *caution.Node
-	cards      []*caution.Node
+	header     *caution.PanelNode
+	headRow    *caution.StackNode
+	cpuCard    *caution.PanelNode
+	statsRow   *caution.StackNode
+	cards      []*caution.PanelNode
 	rounded    []roundedNode
 
 	// cpu
 	cpuGraph  *Graph
 	cores     *Cores
-	cpuNow    *caution.Node
-	cpuProbe  *caution.Node
+	cpuNow    *caution.LabelNode
+	cpuProbe  *caution.LabelNode
 	probeText string // last readout written, so an unchanged one costs no patch
-	cpuLoad   *caution.Node
-	cpuCores  *caution.Node
+	cpuLoad   *caution.LabelNode
+	cpuCores  *caution.LabelNode
 
 	// memory
 	memGraph  *Graph
 	memMeter  *Meter
 	swapMeter *Meter
-	memPct    *caution.Node
-	memUsed   *caution.Node
-	memBreak  *caution.Node
-	swapHead  *caution.Node
+	memPct    *caution.LabelNode
+	memUsed   *caution.LabelNode
+	memBreak  *caution.LabelNode
+	swapHead  *caution.LabelNode
 
 	// network
 	netRxGraph *Graph
 	netTxGraph *Graph
-	netRx      *caution.Node
-	netTx      *caution.Node
-	netTotals  *caution.Node
+	netRx      *caution.LabelNode
+	netTx      *caution.LabelNode
+	netTotals  *caution.LabelNode
 
 	// disk
-	diskRead  *caution.Node
-	diskWrite *caution.Node
-	diskRows  *caution.Node
+	diskRead  *caution.LabelNode
+	diskWrite *caution.LabelNode
+	diskRows  *caution.StackNode
 	diskMeter []*Meter
 
 	// thermal
-	tempPeak  *caution.Node
-	tempLabel *caution.Node
-	tempRows  *caution.Node
+	tempPeak  *caution.LabelNode
+	tempLabel *caution.LabelNode
+	tempRows  *caution.StackNode
 	tempMeter []*Meter
 
 	// processes
 	procMode    int
-	procHolder  *caution.Node
-	modeSel     *caution.Node
-	tree        *caution.Node
+	procHolder  *caution.PanelNode
+	modeSel     *caution.SelectNode
+	tree        *caution.TreeNode
 	expanded    map[string]bool // key -> is open; absent means "never touched"
 	reveal      map[string]bool // ancestors a filter wants opened this pass
-	table       *caution.Node
-	procHead    *caution.Node
-	filterField *caution.Node
-	detailHead  *caution.Node
-	detailCmd   *caution.Node
+	table       *caution.TableNode
+	procHead    *caution.LabelNode
+	filterField *caution.TextFieldNode
+	detailHead  *caution.LabelNode
+	detailCmd   *caution.LabelNode
 	procs       []sys.Proc // newest scan, unsorted
 	view        []sys.Proc // filtered + sorted, what the table shows
 	filter      string
@@ -209,22 +209,22 @@ type app struct {
 
 	crtOn    bool
 	hidden   atomic.Bool
-	root     *caution.Node
+	root     *caution.PanelNode
 	notice   string
 	noticeAt time.Time
 	lastFast sys.Fast
 	setMenu  func()
 
-	clock     *caution.Node
-	uptime    *caution.Node
-	status    *caution.Node
-	themeSel  *caution.Node
+	clock     *caution.LabelNode
+	uptime    *caution.LabelNode
+	status    *caution.LabelNode
+	themeSel  *caution.SelectNode
 	lastPct   int       // last percent written to the window title
 	lastTitle time.Time // when, so the Cocoa titlebar update stays rate-limited
 }
 
 type roundedNode struct {
-	n     *caution.Node
+	n     *caution.PanelNode
 	inner bool
 }
 
@@ -235,7 +235,7 @@ func startCollector(ctx context.Context) (*sys.Collector, error) {
 	return sys.Start(ctx, fastEvery, slowEvery)
 }
 
-func mount(s *caution.Session) *caution.Node {
+func mount(s *caution.Session) caution.Node {
 	ctx, cancel := context.WithCancel(context.Background())
 	col, err := startCollector(ctx)
 	if err != nil {
@@ -291,44 +291,67 @@ func mount(s *caution.Session) *caution.Node {
 		defer pump.Stop()
 		sampledAt := time.Now()
 		tick := 0
+		var pending *sys.Fast
+		flush := func() {
+			if f := pending; f != nil {
+				pending = nil
+				s.Update(func() { a.applyFast(*f) })
+			}
+		}
+		animating := func() bool { return a.effects.Load() != fxOff && !a.hidden.Load() }
 
 		for {
 			select {
 			case <-s.Done():
 				return
 			case f := <-col.Fast:
+				flush()
 				sampledAt = time.Now()
-				s.Update(func() { a.applyFast(f) })
+				pending = &f
+				if !animating() {
+					flush()
+				}
 			case sl := <-col.Slow:
 				s.Update(func() { a.applySlow(sl) })
 			case <-pump.C:
 				fx := a.effects.Load()
 				tick++
-				if fx == fxOff || (fx == fxReduced && tick%2 == 1) || a.hidden.Load() {
+				if !animating() {
+					flush()
+					continue
+				}
+				if fx == fxReduced && tick%2 == 1 {
 					continue
 				}
 				// how far we are between samples, which is where the graphs
 				// should have scrolled to. captured out here because the
 				// closure runs later, on the session goroutine.
 				frac := float64(time.Since(sampledAt)) / float64(fastEvery)
-				s.Update(func() { a.animate(frac) })
+				f := pending
+				pending = nil
+				s.Update(func() {
+					if f != nil {
+						a.applyFast(*f)
+					}
+					a.animate(frac)
+				})
 			}
 		}
 	}()
 	return root
 }
 
-func (a *app) build() *caution.Node {
+func (a *app) build() *caution.PanelNode {
 	a.backdrop = NewBackdrop()
 
 	a.cpuCard = a.buildCPU().Dock("top")
-	a.cards = []*caution.Node{a.buildMem(), a.buildNet(), a.buildDisk(), a.buildThermal()}
+	a.cards = []*caution.PanelNode{a.buildMem(), a.buildNet(), a.buildDisk(), a.buildThermal()}
 	a.statsRow = caution.HStack().Gap(dockGap).Align("stretch").Dock("top")
 
-	content := caution.DockPanel().Kids(
-		a.buildHeader().Dock("top").H(titlebarH),
-		caution.DockPanel().Pad(contentPad).DockGap(dockGap).Kids(
-			a.buildFooter().Dock("bottom").H(footerH),
+	content := caution.Dock().Kids(
+		a.buildHeader().Dock("top").Height(titlebarH),
+		caution.Dock().Pad(contentPad).Gap(dockGap).Kids(
+			a.buildFooter().Dock("bottom").Height(footerH),
 			a.cpuCard,
 			a.statsRow,
 			a.buildProcs(), // fill
@@ -358,9 +381,9 @@ func (a *app) layout(w, h float64) {
 	case h >= 980:
 		cpuH, rowH = 250, 224
 	}
-	a.cpuCard.H(cpuH)
-	a.statsRow.H(rowH)
-	a.detail.H(detailH)
+	a.cpuCard.Height(cpuH)
+	a.statsRow.Height(rowH)
+	a.detail.Height(detailH)
 	shown := a.cards
 	if t == tierSmall {
 		shown = a.cards[:2]
@@ -371,7 +394,7 @@ func (a *app) layout(w, h float64) {
 		if i == 0 {
 			w = 1.15
 		}
-		a.statsRow.Add(c.Fill(w))
+		a.statsRow.Add(c.Grow(w))
 	}
 	a.fillHeader()
 }
@@ -383,18 +406,18 @@ func (a *app) lightsInset() float64 {
 	return lightsW
 }
 
-func (a *app) buildHeader() *caution.Node {
+func (a *app) buildHeader() *caution.PanelNode {
 	a.plate = NewPlate()
 	a.clock = mono("--:--:--", 12, "$inkDim")
 	a.uptime = sans("up --", 11, "$inkFaint")
 
-	a.themeSel = caution.Select(themeNames(), startTheme).W(120).
+	a.themeSel = caution.Select(themeNames(), startTheme).Width(120).
 		OnSelect(func(i int) { a.applyTheme(i) })
 
 	a.headRow = caution.HStack().Gap(18).Align("center")
 	a.header = caution.Panel().Clips().WindowDrag().Kids(
 		a.plate.Node().Anchor(fill()),
-		caution.Panel().Bg("$edgeSoft").H(1).
+		caution.Panel().Bg("$edgeSoft").Height(1).
 			Anchor(caution.A{Left: caution.Px(0), Right: caution.Px(0), Bottom: caution.Px(0)}),
 		a.headRow,
 	)
@@ -409,9 +432,9 @@ func (a *app) fillHeader() {
 		Left: caution.Px(14 + a.lightsInset()), Right: caution.Px(14), CenterY: caution.Px(0)})
 	a.headRow.Clear()
 	a.headRow.Add(caution.HStack().Gap(8).Align("center").Kids(
-		caution.Panel().Bg("$accent").Radius(3).W(10).H(10),
+		caution.Panel().Bg("$accent").Radius(3).Width(10).Height(10),
 		sans("ctop", 15, "$ink").Weight(650)))
-	a.headRow.Add(caution.Panel().W(4))
+	a.headRow.Add(caution.Panel().Width(4))
 	a.headRow.Add(caution.VStack().Gap(2).Kids(
 		sans(a.st.Hostname, 13, "$ink").Weight(600),
 		sans(a.st.Platform+" · kernel "+a.st.Kernel, 11, "$inkFaint"),
@@ -422,12 +445,12 @@ func (a *app) fillHeader() {
 			sans(fmt.Sprintf("%d logical cores, %d physical", a.st.Cores, a.st.Physical), 11, "$inkFaint"),
 		))
 	}
-	a.headRow.Add(caution.Panel().Fill(1))
+	a.headRow.Add(caution.Panel().Grow(1))
 	a.headRow.Add(caution.VStack().Gap(2).Align("end").Kids(a.clock, a.uptime))
 	a.headRow.Add(a.themeSel)
 }
 
-func (a *app) buildFooter() *caution.Node {
+func (a *app) buildFooter() *caution.PanelNode {
 	a.status = sans("Starting collectors…", 11, "$inkFaint")
 	return caution.Panel().Kids(
 		a.status.Anchor(caution.A{Left: caution.Px(4), CenterY: caution.Px(0)}),
@@ -502,7 +525,7 @@ func (a *app) clearProbe() {
 	a.cpuProbe.SetText("")
 }
 
-func (a *app) buildCPU() *caution.Node {
+func (a *app) buildCPU() *caution.PanelNode {
 	a.cpuGraph = NewGraph(6, 100, 0, histWide)
 	a.cores = NewCores(a.st.Cores)
 	a.cpuNow = headline("--.-%")
@@ -510,14 +533,14 @@ func (a *app) buildCPU() *caution.Node {
 	a.cpuCores = headline(strconv.Itoa(a.st.Cores))
 	a.cpuProbe = sans("", 12, "$accent").Weight(600)
 
-	body := caution.DockPanel().DockGap(cpuDockGap).Kids(
-		caution.HStack().Gap(28).Align("center").Dock("top").H(statH).Kids(
-			stat(a.cpuNow, sans("total", 11, "$inkFaint")).W(92),
-			stat(a.cpuLoad, sans("load, 1, 5 and 15 min", 11, "$inkFaint")).W(190),
+	body := caution.Dock().Gap(cpuDockGap).Kids(
+		caution.HStack().Gap(28).Align("center").Dock("top").Height(statH).Kids(
+			stat(a.cpuNow, sans("total", 11, "$inkFaint")).Width(92),
+			stat(a.cpuLoad, sans("load, 1, 5 and 15 min", 11, "$inkFaint")).Width(190),
 			stat(a.cpuCores, sans("cores, "+a.st.CPUModel, 11, "$inkFaint")),
 			a.cpuProbe,
 		),
-		caution.Panel().Dock("right").W(a.coresPaneWidth()).Kids(
+		caution.Panel().Dock("right").Width(a.coresPaneWidth()).Kids(
 			sans("per core", 10.5, "$inkFaint").
 				Anchor(caution.A{Left: caution.Px(2), Top: caution.Px(0)}),
 			a.cores.Node().
@@ -526,14 +549,14 @@ func (a *app) buildCPU() *caution.Node {
 		caution.Panel().Kids(
 			a.cpuGraph.Node().Anchor(fill()),
 			caution.Glass().Anchor(fill()).
-				OnPick(func(x, _ float64, _ *caution.Node) { a.probeCPU(x, true) }).
+				OnPick(func(x, _ float64, _ caution.Node) { a.probeCPU(x, true) }).
 				OnDragTo(func(x, _ float64) { a.probeCPU(x, false) }),
 		),
 	)
 	return a.framed("cpu", body)
 }
 
-func (a *app) buildMem() *caution.Node {
+func (a *app) buildMem() *caution.PanelNode {
 	a.memGraph = NewGraph(5, 100, 0, histNarrow)
 	a.memMeter = NewMeter(0)
 	a.swapMeter = NewMeter(0)
@@ -542,77 +565,77 @@ func (a *app) buildMem() *caution.Node {
 	a.memBreak = sans("", 11, "$inkFaint")
 	a.swapHead = sans("swap --", 11, "$inkDim")
 
-	body := caution.DockPanel().DockGap(5).Kids(
-		stat(a.memPct, a.memUsed).Dock("top").H(statH),
-		a.memMeter.Node().Dock("top").H(9),
-		a.memBreak.Dock("top").H(14),
-		a.swapHead.Dock("top").H(14),
-		a.swapMeter.Node().Dock("top").H(7),
+	body := caution.Dock().Gap(5).Kids(
+		stat(a.memPct, a.memUsed).Dock("top").Height(statH),
+		a.memMeter.Node().Dock("top").Height(9),
+		a.memBreak.Dock("top").Height(14),
+		a.swapHead.Dock("top").Height(14),
+		a.swapMeter.Node().Dock("top").Height(7),
 		a.memGraph.Node(),
 	)
 	return a.framed("memory", body)
 }
 
-func (a *app) buildNet() *caution.Node {
+func (a *app) buildNet() *caution.PanelNode {
 	a.netRxGraph = NewGraph(5, 0, 64*1024, histNarrow)
 	a.netTxGraph = NewGraph(5, 0, 64*1024, histNarrow)
 	a.netRx = headline("--")
 	a.netTx = headline("--")
 	a.netTotals = sans("", 11, "$inkFaint")
 
-	body := caution.DockPanel().DockGap(4).Kids(
-		caution.HStack().Gap(24).Align("center").Dock("top").H(statH).Kids(
-			stat(a.netRx, sans("received", 11, "$inkFaint")).W(100),
-			stat(a.netTx, sans("sent", 11, "$inkFaint")).W(100),
+	body := caution.Dock().Gap(4).Kids(
+		caution.HStack().Gap(24).Align("center").Dock("top").Height(statH).Kids(
+			stat(a.netRx, sans("received", 11, "$inkFaint")).Width(100),
+			stat(a.netTx, sans("sent", 11, "$inkFaint")).Width(100),
 		),
-		a.netTotals.Dock("top").H(16),
-		sans("received", 10, "$inkFaint").Dock("top").H(12),
-		a.netRxGraph.Node().Dock("top").H(34),
-		sans("sent", 10, "$inkFaint").Dock("top").H(12),
+		a.netTotals.Dock("top").Height(16),
+		sans("received", 10, "$inkFaint").Dock("top").Height(12),
+		a.netRxGraph.Node().Dock("top").Height(34),
+		sans("sent", 10, "$inkFaint").Dock("top").Height(12),
 		a.netTxGraph.Node(),
 	)
 	return a.framed("network", body)
 }
 
-func (a *app) buildDisk() *caution.Node {
+func (a *app) buildDisk() *caution.PanelNode {
 	a.diskRead = headline("--")
 	a.diskWrite = headline("--")
 	a.diskRows = caution.VStack().Gap(6).Align("stretch")
 
-	body := caution.DockPanel().DockGap(8).Kids(
-		caution.HStack().Gap(24).Align("center").Dock("top").H(statH).Kids(
-			stat(a.diskRead, sans("read", 11, "$inkFaint")).W(100),
-			stat(a.diskWrite, sans("written", 11, "$inkFaint")).W(100),
+	body := caution.Dock().Gap(8).Kids(
+		caution.HStack().Gap(24).Align("center").Dock("top").Height(statH).Kids(
+			stat(a.diskRead, sans("read", 11, "$inkFaint")).Width(100),
+			stat(a.diskWrite, sans("written", 11, "$inkFaint")).Width(100),
 		),
 		a.diskRows,
 	)
 	return a.framed("disks", body)
 }
 
-func (a *app) buildThermal() *caution.Node {
+func (a *app) buildThermal() *caution.PanelNode {
 	a.tempPeak = headline("--")
 	a.tempLabel = sans("peak", 11, "$inkFaint")
 	a.tempRows = caution.VStack().Gap(3).Align("stretch")
 
-	body := caution.DockPanel().DockGap(8).Kids(
-		stat(a.tempPeak, a.tempLabel).Dock("top").H(statH),
+	body := caution.Dock().Gap(8).Kids(
+		stat(a.tempPeak, a.tempLabel).Dock("top").Height(statH),
 		a.tempRows,
 	)
 	return a.framed("thermal", body)
 }
 
-func (a *app) buildProcs() *caution.Node {
+func (a *app) buildProcs() *caution.PanelNode {
 	a.procHead = sans("--", 11, "$inkFaint")
 	a.expanded = map[string]bool{}
 	a.reveal = map[string]bool{}
 
-	a.filterField = caution.TextField("").Placeholder("Filter by name, user or PID").W(280).
+	a.filterField = caution.TextField("").Placeholder("Filter by name, user or PID").Width(280).
 		OnInput(func(v string) {
 			a.filter = v
 			a.refreshProcs()
 		})
 
-	a.modeSel = caution.Select([]string{"list", "tree"}, a.procMode).W(84).
+	a.modeSel = caution.Select([]string{"list", "tree"}, a.procMode).Width(84).
 		OnSelect(func(i int) { a.setProcMode(i) })
 
 	a.procHolder = caution.Panel()
@@ -622,12 +645,12 @@ func (a *app) buildProcs() *caution.Node {
 	a.detail = a.round(caution.Panel().Dock("bottom").Bg("$panelInset").Clips(), true).Kids(
 		a.detailHead.Anchor(caution.A{Left: caution.Px(12), Top: caution.Px(8)}),
 		a.detailCmd.Anchor(caution.A{Left: caution.Px(12), Right: caution.Px(12), Top: caution.Px(26)}),
-		caution.Button("Quit process").H(20).OnClick(func() { a.quitSelected(false) }).
+		caution.Button("Quit process").Height(20).OnClick(func() { a.quitSelected(false) }).
 			Anchor(caution.A{Right: caution.Px(8), Top: caution.Px(5)}),
 	)
 
-	body := caution.DockPanel().DockGap(8).Kids(
-		caution.HStack().Gap(10).Align("center").Dock("top").H(28).Kids(a.filterField, a.modeSel),
+	body := caution.Dock().Gap(8).Kids(
+		caution.HStack().Gap(10).Align("center").Dock("top").Height(28).Kids(a.filterField, a.modeSel),
 		a.detail,
 		a.procHolder,
 	)
@@ -639,7 +662,7 @@ func (a *app) setProcMode(mode int) {
 		return
 	}
 	a.procMode = mode
-	a.modeSel.SetProp("selected", mode)
+	a.modeSel.SetSelected(mode)
 	a.buildProcView()
 	a.refreshProcs()
 	a.persist()
@@ -648,7 +671,7 @@ func (a *app) setProcMode(mode int) {
 func (a *app) refreshProcs() {
 	if a.procMode == viewTree {
 		if a.tree != nil {
-			a.tree.SetTreeItems(a.forest())
+			a.tree.SetItems(a.forest())
 			a.applyExpansion()
 		}
 		a.updateProcHead(len(a.procs))
@@ -692,7 +715,7 @@ func (a *app) showDetail() {
 
 // framed wraps a panel body in the standard chrome: the theme's panel fill, a
 // hairline border, and a corner title
-func (a *app) framed(title string, body *caution.Node, extra ...*caution.Node) *caution.Node {
+func (a *app) framed(title string, body *caution.DockNode, extra ...caution.Node) *caution.PanelNode {
 	c := a.round(caution.Panel().Bg("$panel").Border("$edgeSoft", 1).Clips(), false).Kids(
 		sans(strings.ToUpper(title), 11, "$inkDim").Weight(650).
 			Anchor(caution.A{Left: caution.Px(14), Top: caution.Px(10)}),
@@ -701,13 +724,13 @@ func (a *app) framed(title string, body *caution.Node, extra ...*caution.Node) *
 			Top: caution.Px(cardHeadH), Bottom: caution.Px(10)}),
 	)
 	if len(extra) > 0 {
-		c.Add(caution.HStack().Gap(8).Align("center").H(22).
+		c.Add(caution.HStack().Gap(8).Align("center").Height(22).
 			Anchor(caution.A{Right: caution.Px(14), Top: caution.Px(5)}).Kids(extra...))
 	}
 	return c
 }
 
-func (a *app) round(n *caution.Node, inner bool) *caution.Node {
+func (a *app) round(n *caution.PanelNode, inner bool) *caution.PanelNode {
 	a.rounded = append(a.rounded, roundedNode{n, inner})
 	return n.Radius(a.radiusFor(themes[startTheme], inner))
 }
@@ -720,9 +743,9 @@ func (a *app) radiusFor(t theme, inner bool) float64 {
 	return r
 }
 
-func headline(text string) *caution.Node { return sans(text, 21, "$ink").Weight(650) }
+func headline(text string) *caution.LabelNode { return sans(text, 21, "$ink").Weight(650) }
 
-func stat(value, label *caution.Node) *caution.Node {
+func stat(value, label *caution.LabelNode) *caution.StackNode {
 	return caution.VStack().Gap(1).Align("start").Kids(value, label)
 }
 
@@ -774,9 +797,9 @@ func (a *app) wireCommands() {
 		{"Sort by name", "command", "shift+cmd+n"},
 	} {
 		key := c.key
-		a.ses.OnKey(c.combo, func() { a.sortBy(key) })
+		a.ses.OnShortcut(c.combo, func() { a.sortBy(key) })
 		sortItems = append(sortItems, caution.MenuItem{
-			Title: c.title, Key: c.combo, OnPick: func() { a.sortBy(key) },
+			Title: c.title, Shortcut: c.combo, OnPick: func() { a.sortBy(key) },
 		})
 	}
 
@@ -787,8 +810,8 @@ func (a *app) wireCommands() {
 		}
 		item := caution.MenuItem{Title: t.Name, OnPick: func() { a.applyTheme(i) }}
 		if i < 9 {
-			item.Key = strconv.Itoa(i + 1)
-			a.ses.OnKey("cmd+"+item.Key, func() { a.applyTheme(i) })
+			item.Shortcut = strconv.Itoa(i + 1)
+			a.ses.OnShortcut("cmd+"+item.Shortcut, func() { a.applyTheme(i) })
 		}
 		themeItems = append(themeItems, item)
 	}
@@ -801,12 +824,15 @@ func (a *app) wireCommands() {
 	}
 	revealSelected := func() {
 		if n := a.procView(); n != nil {
-			n.Reveal()
+			n.Base().Reveal()
 		}
 	}
 	clearSelection := func() {
 		a.selected = -1
-		if n := a.procView(); n != nil {
+		switch n := a.procView().(type) {
+		case *caution.TreeNode:
+			n.SetSelectedKey("")
+		case *caution.TableNode:
 			n.SetSelectedKey("")
 		}
 		a.showDetail()
@@ -821,13 +847,13 @@ func (a *app) wireCommands() {
 		a.clearProbe()
 		clearSelection()
 	}
-	a.ses.OnKey("shift+cmd+a", deselect)
+	a.ses.OnShortcut("shift+cmd+a", deselect)
 
-	a.ses.OnKey("cmd+backspace", func() { a.quitSelected(false) })
-	a.ses.OnKey("cmd+alt+backspace", func() { a.quitSelected(true) })
-	a.ses.OnKey("cmd+f", focusFilter)
-	a.ses.OnKey("cmd+k", clearFilter)
-	a.ses.OnKey("cmd+p", toggleFreeze)
+	a.ses.OnShortcut("cmd+backspace", func() { a.quitSelected(false) })
+	a.ses.OnShortcut("cmd+alt+backspace", func() { a.quitSelected(true) })
+	a.ses.OnShortcut("cmd+f", focusFilter)
+	a.ses.OnShortcut("cmd+k", clearFilter)
+	a.ses.OnShortcut("cmd+p", toggleFreeze)
 
 	setFX := func(level int32) func() {
 		return func() {
@@ -837,13 +863,13 @@ func (a *app) wireCommands() {
 		}
 	}
 
-	a.ses.OnKey("cmd+e", func() { a.toggleCRT(); a.setMenu() })
+	a.ses.OnShortcut("cmd+e", func() { a.toggleCRT(); a.setMenu() })
 
 	a.setMenu = func() {
 		a.ses.SetMenu(
 			caution.Menu{Title: "View", Items: []caution.MenuItem{
 				{Title: "Theme", Items: themeItems},
-				{Title: "CRT effect: " + onoff(a.crtOn), Key: "e", OnPick: func() {
+				{Title: "CRT effect: " + onoff(a.crtOn), Shortcut: "e", OnPick: func() {
 					a.toggleCRT()
 					a.setMenu()
 				}},
@@ -854,15 +880,15 @@ func (a *app) wireCommands() {
 					{Title: "Off (repaint only on new data)", OnPick: setFX(fxOff)},
 				}},
 				{Sep: true},
-				{Title: "Freeze process list", Key: "p", OnPick: toggleFreeze},
+				{Title: "Freeze process list", Shortcut: "p", OnPick: toggleFreeze},
 			}},
 			caution.Menu{Title: "Processes", Items: append(slices.Clone(sortItems),
 				caution.MenuItem{Sep: true},
-				caution.MenuItem{Title: "Focus filter", Key: "f", OnPick: focusFilter},
-				caution.MenuItem{Title: "Clear filter", Key: "k", OnPick: clearFilter},
+				caution.MenuItem{Title: "Focus filter", Shortcut: "f", OnPick: focusFilter},
+				caution.MenuItem{Title: "Clear filter", Shortcut: "k", OnPick: clearFilter},
 				caution.MenuItem{Sep: true},
 				caution.MenuItem{Title: "Scroll to selection", OnPick: revealSelected},
-				caution.MenuItem{Title: "Deselect", Key: "shift+cmd+a", OnPick: deselect},
+				caution.MenuItem{Title: "Deselect", Shortcut: "shift+cmd+a", OnPick: deselect},
 				caution.MenuItem{Sep: true},
 				caution.MenuItem{Title: "Quit process", OnPick: func() { a.quitSelected(false) }},
 				caution.MenuItem{Title: "Force quit process…", OnPick: func() { a.quitSelected(true) }},
@@ -893,11 +919,7 @@ func (a *app) sortBy(key string) {
 	default:
 		a.sortAsc = true
 	}
-	dir := "desc"
-	if a.sortAsc {
-		dir = "asc"
-	}
-	a.table.SetProp("sortKey", key).SetProp("sortDir", dir)
+	a.table.SortBy(key, a.sortDir())
 	a.refreshTable()
 	a.persist()
 }
@@ -908,7 +930,7 @@ func (a *app) applyFast(f sys.Fast) {
 	a.syncProbe() // the pin aged by one sample. refresh its readout
 	a.cores.Set(f.CPUCores)
 	a.cpuNow.SetText(fmt.Sprintf("%.1f%%", f.CPUTotal))
-	a.cpuNow.SetColor(loadColor(f.CPUTotal / 100))
+	a.cpuNow.Color(loadColor(f.CPUTotal / 100))
 	a.cpuLoad.SetText(fmt.Sprintf("%.2f %.2f %.2f", f.Load[0], f.Load[1], f.Load[2]))
 
 	if f.MemTotal > 0 {
@@ -916,7 +938,7 @@ func (a *app) applyFast(f sys.Fast) {
 		a.memGraph.Push(used * 100)
 		a.memMeter.Set(used)
 		a.memPct.SetText(fmt.Sprintf("%.1f%%", used*100))
-		a.memPct.SetColor(loadColor(used))
+		a.memPct.Color(loadColor(used))
 		a.memUsed.SetText(fmt.Sprintf("used, %s of %s", humanBytes(f.MemUsed), humanBytes(f.MemTotal)))
 		a.memBreak.SetText(fmt.Sprintf("wired %s · active %s · available %s",
 			humanBytes(f.MemWired), humanBytes(f.MemActive), humanBytes(f.MemAvail)))
@@ -1038,7 +1060,7 @@ func (a *app) setDisks(disks []sys.Disk) {
 			a.diskMeter[i].Node()
 		}
 		if row := nthChild(a.diskRows, i); row != nil {
-			if cap := nthChild(row, 0); cap != nil {
+			if cap, ok := nthChild(row, 0).(*caution.LabelNode); ok {
 				cap.SetText(diskCaption(d))
 			}
 		}
@@ -1079,9 +1101,9 @@ func (a *app) setTemps(temps []sys.Temp) {
 		a.tempMeter[i].Set(frac)
 		a.tempMeter[i].Node()
 		if row := nthChild(a.tempRows, i); row != nil {
-			if cap := nthChild(row, 0); cap != nil {
+			if cap, ok := nthChild(row, 0).(*caution.LabelNode); ok {
 				cap.SetText(tempCaption(t))
-				cap.SetColor(loadColor(frac))
+				cap.Color(loadColor(frac))
 			}
 		}
 	}
@@ -1109,12 +1131,11 @@ func diskCaption(d sys.Disk) string {
 		d.Mount, humanBytes(d.Used), humanBytes(d.Total), d.Percent)
 }
 
-func nthChild(n *caution.Node, i int) *caution.Node {
-	kids := n.Children()
-	if i < 0 || i >= len(kids) {
+func nthChild(n caution.Node, i int) caution.Node {
+	if i < 0 || i >= n.NumKids() {
 		return nil
 	}
-	return kids[i]
+	return n.Kid(i)
 }
 
 func (a *app) refreshTable() {
@@ -1209,7 +1230,7 @@ func (a *app) applyTheme(i int) {
 	a.pal = t.Pal
 	a.ses.SetTheme(t.Tokens)
 	a.ses.SetMetrics(metricsFor(t))
-	a.themeSel.SetProp("selected", i)
+	a.themeSel.SetSelected(i)
 	for _, r := range a.rounded {
 		r.n.Radius(a.radiusFor(t, r.inner))
 	}
@@ -1249,11 +1270,11 @@ func loadColor(frac float64) string {
 	}
 }
 
-func sans(text string, size float64, color string) *caution.Node {
+func sans(text string, size float64, color string) *caution.LabelNode {
 	return caution.Label(text).FontSize(size).Color(color)
 }
 
-func mono(text string, size float64, color string) *caution.Node {
+func mono(text string, size float64, color string) *caution.LabelNode {
 	return caution.Label(text).Mono().FontSize(size).Color(color)
 }
 

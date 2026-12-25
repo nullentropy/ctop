@@ -29,9 +29,9 @@ func (a *app) confirmForceQuit(p sys.Proc) {
 	dlg := caution.Dialog("Force quit "+procName(p)+"?").CardSize(440, 150)
 	dismiss := func() { dlg.Remove() }
 	dlg.OnDismiss(dismiss)
-	dlg.Kids(caution.DockPanel().Pad(16).DockGap(14).Anchor(fill()).Kids(
-		caution.HStack().Gap(8).Align("center").Dock("bottom").H(28).Kids(
-			caution.Panel().Fill(1),
+	dlg.Kids(caution.Dock().Pad(16).Gap(14).Anchor(fill()).Kids(
+		caution.HStack().Gap(8).Align("center").Dock("bottom").Height(28).Kids(
+			caution.Panel().Grow(1),
 			caution.Button("Cancel").OnClick(dismiss),
 			caution.Button("Force quit").Primary().OnClick(func() {
 				dismiss()

@@ -91,11 +91,24 @@ func uniformArray(name, prefix string, n int) string {
 	return b.String()
 }
 
+var (
+	histNames = uniformNames("h", histWide)
+	coreNames = uniformNames("c", coreSlots)
+)
+
+func uniformNames(prefix string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%s%03d", prefix, i)
+	}
+	return out
+}
+
 // histUniform is the wire name of history slot i. slot 0 is the oldest sample.
-func histUniform(i int) string { return fmt.Sprintf("h%03d", i) }
+func histUniform(i int) string { return histNames[i] }
 
 // coreUniform is the wire name of core meter i
-func coreUniform(i int) string { return fmt.Sprintf("c%03d", i) }
+func coreUniform(i int) string { return coreNames[i] }
 
 // graphFragFor builds the chart shader for a given history depth, cached so
 // that repeated calls return the identical string

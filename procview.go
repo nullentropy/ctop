@@ -100,7 +100,7 @@ func (a *app) buildProcView() {
 
 	a.table = caution.Table(procCols(), 0).RowHeight(19).
 		RowKey(0).
-		SetProp("sortKey", a.sortKey).SetProp("sortDir", a.sortDir()).
+		SortBy(a.sortKey, a.sortDir()).
 		RowsFunc(a.rows).
 		OnSort(func(key string, asc bool) {
 			a.sortKey, a.sortAsc = key, asc
@@ -113,14 +113,17 @@ func (a *app) buildProcView() {
 }
 
 // procView is whichever of the two shapes is currently mounted.
-func (a *app) procView() *caution.Node {
-	if a.procMode == viewTree {
+func (a *app) procView() caution.Node {
+	switch {
+	case a.procMode == viewTree && a.tree != nil:
 		return a.tree
+	case a.procMode != viewTree && a.table != nil:
+		return a.table
 	}
-	return a.table
+	return nil
 }
 
-func (a *app) selectByKey(key string, _ int) {
+func (a *app) selectByKey(_ int, key string) {
 	pid, err := strconv.Atoi(key)
 	if err != nil {
 		return
@@ -152,11 +155,11 @@ func (a *app) procContext() []caution.ContextItem {
 	}
 }
 
-func (a *app) sortDir() string {
+func (a *app) sortDir() caution.SortDir {
 	if a.sortAsc {
-		return "asc"
+		return caution.SortAsc
 	}
-	return "desc"
+	return caution.SortDesc
 }
 
 // forest builds the parent/child structure from PPID.
