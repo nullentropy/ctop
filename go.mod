@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/ebitengine/purego v0.10.2
-	github.com/nullentropy/caution v1.10.0
+	github.com/nullentropy/caution v1.13.1
 	github.com/shirou/gopsutil/v4 v4.26.7
 	golang.org/x/sys v0.47.0
 )
